@@ -394,6 +394,23 @@ namespace SonarTask.Services
                 AppState.ExternalTestMode);
         }
 
+        /// <summary>Closing line for the study-complete screen. Test runs name the Completion URL instead of leaving the page.</summary>
+        public static string CompletionClosingLine(string completionUrl, bool testMode, bool markdown)
+        {
+            if (string.IsNullOrWhiteSpace(completionUrl)) return "You may now close this browser tab.";
+            string line = "Press " + (markdown ? "**Complete Study**" : "<b>Complete Study</b>") + " to return to the recruitment provider.";
+            if (testMode) line += "\n\n" + (markdown ? "**TEST MODE:**" : "<b>TEST MODE:</b>") + " participants are sent to " + completionUrl.Trim() + ". This test run will not leave the page.";
+            return line;
+        }
+
+        /// <summary>Complete Study button action: production runs navigate to the Completion URL; test runs only report it.</summary>
+        public static void CompleteStudy(Transform root, string completionUrl, bool testMode)
+        {
+            if (string.IsNullOrWhiteSpace(completionUrl)) return;
+            if (testMode) Modal.Show(root, "Test Mode", "A participant would now be sent to:\n\n" + completionUrl.Trim() + "\n\nTest runs do not leave this page.");
+            else WebBrowserBridge.NavigateUrl(completionUrl);
+        }
+
         public static string ProviderDisplay(string provider) => NormalizeProvider(provider) switch {
             "prolific" => "Prolific",
             "connect" => "CloudResearch Connect",

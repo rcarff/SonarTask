@@ -994,7 +994,7 @@ namespace SonarTask.UI
             input.text = editingExternalStudy.debriefingMarkdown ?? "";
             var row = UIFactory.FixedRow("Buttons", box, 46, 10, 0, TextAnchor.MiddleCenter);
             var preview = UIFactory.Button("Preview", row.transform, () => CompletionOverlay.Show(Manager.Root, "Study Complete (Preview)",
-                CompletionOverlay.BuildMarkdown(input.text, null, ExternalStudyService.NormalizeCompletionCodeMode(SelectedCompletionCodeMode()) == "None" ? "" : "PREVIEW-CODE", false), "", "")); UIFactory.Size(preview, 42, 130);
+                CompletionOverlay.BuildMarkdown(input.text, null, ExternalStudyService.NormalizeCompletionCodeMode(SelectedCompletionCodeMode()) == "None" ? "" : "PREVIEW-CODE", "", false), "", "", false)); UIFactory.Size(preview, 42, 130);
             var clear = UIFactory.Button("Clear", row.transform, () => input.text = ""); UIFactory.Size(clear, 42, 110);
             var done = UIFactory.Button("Done", row.transform, () => {
                 editingExternalStudy.debriefingMarkdown = (input.text ?? "").Replace("\r\n", "\n");

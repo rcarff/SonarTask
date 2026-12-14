@@ -273,7 +273,7 @@ namespace SonarTask.Services
                 sequenceIndex = a.sequenceIndex,
                 sequenceCount = count,
                 experimentPackage = package,
-                completionUrl = testMode ? "" : study.completionUrl,
+                completionUrl = study.completionUrl ?? "",
                 completionCode = completed ? a.completionCode ?? "" : "",
                 autoStart = study.autoStart,
                 showInstructions = study.showInstructions,

@@ -1028,8 +1028,8 @@ public sealed class SonarTaskScreen : SonarScreen {
             // Operator debriefing replaces the standard message; results and then the code follow it.
             string results = AppState.ResolvedExperiment.ShowResultsAtEnd == YesNo.Yes ? ResultsMarkdown(ResultsText(false)) : "";
             CompletionOverlay.Show(Manager.Root, "Study Complete",
-                CompletionOverlay.BuildMarkdown(AppState.ExternalDebriefingMarkdown, results, completionCode, !string.IsNullOrWhiteSpace(progress.completionUrl)),
-                completionCode, progress.completionUrl);
+                CompletionOverlay.BuildMarkdown(AppState.ExternalDebriefingMarkdown, results, completionCode, progress.completionUrl, progress.testMode),
+                completionCode, progress.completionUrl, progress.testMode);
             return;
         }
         string message = "The assigned study sequence is complete.";
@@ -1037,15 +1037,14 @@ public sealed class SonarTaskScreen : SonarScreen {
         if (AppState.ResolvedExperiment.ShowResultsAtEnd == YesNo.Yes) message += ResultsText(false);
         if (!string.IsNullOrWhiteSpace(progress.assignmentGroup))
             message += "\n\nAssignment: " + progress.assignmentGroup;
-        if (!string.IsNullOrWhiteSpace(progress.completionUrl))
-            message += "\n\nPress Complete Study to return to the recruitment provider.";
-        else
-            message += "\n\nYou may now close this browser tab.";
+        message += "\n\n" + ExternalStudyService.CompletionClosingLine(progress.completionUrl, progress.testMode, false);
 
         Modal.Show(Manager.Root, "Study Complete", message,
             () => {
-                if (!string.IsNullOrWhiteSpace(progress.completionUrl))
-                    WebBrowserBridge.NavigateUrl(progress.completionUrl);
+                if (string.IsNullOrWhiteSpace(progress.completionUrl)) return;
+                // Modal closes on any button; a test run re-shows the completion popup beneath the test notice.
+                if (progress.testMode) { endPopupShown = false; ShowExternalStudyEnded(progress); }
+                ExternalStudyService.CompleteStudy(Manager.Root, progress.completionUrl, progress.testMode);
             }, CopyCompletionCode(() => ShowExternalStudyEnded(progress)),
             string.IsNullOrWhiteSpace(progress.completionUrl) ? "OK" : "Complete Study", "Copy Code");
     }

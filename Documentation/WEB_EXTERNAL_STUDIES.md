@@ -145,7 +145,7 @@ When the whole sequence finishes, the participant sees, in a scrolling panel ins
 2. the results, when the final experiment has `ShowResultsAtEnd`
 3. the completion code, with **Copy Code**
 
-**Complete Study** then returns the participant to the provider when a Completion URL is set. A participant who reopens the launch link after finishing sees the debriefing and code again. Results are not shown again then.
+**Complete Study** then returns the participant to the provider when a Completion URL is set. Test runs show the URL instead of navigating to it. A participant who reopens the launch link after finishing sees the debriefing and code again. Results are not shown again then.
 
 Without a Debriefing Message the existing Study Complete popup is unchanged.
 
@@ -199,6 +199,8 @@ External Studies now keep **test assignments separate from production assignment
 From **Settings > External Studies**, edit a saved study and choose **Save + Generate Secure Test URL**. The current editor values are saved first, so the generated test always uses the same Enabled/provider/study/group configuration shown on screen. The server creates a random, 24-hour test token. The generated URL uses a synthetic participant ID and includes that token. Open the copied URL in a private/incognito browser window so the participant session cookie does not replace the administrator Settings session.
 
 Test-mode assignments use a separate SQLite table and do **not** participate in production Random, Balanced Random, or Counterbalanced allocation. The Settings list shows separate Production and Test assigned/completed counts for the study and each group.
+
+Test runs never leave the page. When the study has a Completion URL, the end screen of a test run shows the same **Complete Study** button and text as production. It adds a **TEST MODE** line naming the URL. Pressing **Complete Study** shows the URL a participant would be sent to, and the page does not navigate. This applies to secure test URLs and to Web Local Test URLs (`sonar_test=1`). Production launches redirect as usual.
 
 Use **Clear Test Data** when testing is complete. It deletes the study's test assignments and associated test result files while leaving production assignments, production results, and production balancing counts unchanged.
 

@@ -72,8 +72,8 @@ namespace SonarTask.UI
                 // Reload after completion: show the debriefing again, with the code when one was issued.
                 status.text = "This participant has already completed the assigned external-study sequence.";
                 CompletionOverlay.Show(Manager.Root, "Study Complete",
-                    CompletionOverlay.BuildMarkdown(reply.debriefingMarkdown, null, reply.completionCode, !string.IsNullOrWhiteSpace(reply.completionUrl)),
-                    reply.completionCode, reply.completionUrl);
+                    CompletionOverlay.BuildMarkdown(reply.debriefingMarkdown, null, reply.completionCode, reply.completionUrl, reply.testMode),
+                    reply.completionCode, reply.completionUrl, reply.testMode);
                 yield break;
             }
             if (reply.completed && !string.IsNullOrEmpty(reply.completionCode))
@@ -86,7 +86,9 @@ namespace SonarTask.UI
             if (reply.completed)
             {
                 status.text = "This participant has already completed the assigned external-study sequence.";
-                if (!string.IsNullOrWhiteSpace(reply.completionUrl))
+                if (!string.IsNullOrWhiteSpace(reply.completionUrl) && reply.testMode)
+                    ExternalStudyService.CompleteStudy(Manager.Root, reply.completionUrl, true);
+                else if (!string.IsNullOrWhiteSpace(reply.completionUrl))
                 {
                     status.text += " Redirecting to the recruitment provider…";
                     yield return new WaitForSecondsRealtime(.5f);
@@ -164,9 +166,14 @@ namespace SonarTask.UI
         {
             bool hasUrl = !string.IsNullOrWhiteSpace(reply.completionUrl);
             string message = "You have already completed this study.\n\nYour completion code is:\n<size=24><b>" + reply.completionCode + "</b></size>\nPlease write it down or press Copy Code before continuing." +
-                (hasUrl ? "\n\nPress Complete Study to return to the recruitment provider." : "\n\nYou may now close this browser tab.");
+                "\n\n" + ExternalStudyService.CompletionClosingLine(reply.completionUrl, reply.testMode, false);
             Modal.Show(Manager.Root, "Study Complete", message,
-                () => { if (hasUrl) WebBrowserBridge.NavigateUrl(reply.completionUrl); },
+                () => {
+                    if (!hasUrl) return;
+                    // Modal closes on any button; a test run re-shows this popup beneath the test notice.
+                    if (reply.testMode) ShowCompletedWithCode(reply);
+                    ExternalStudyService.CompleteStudy(Manager.Root, reply.completionUrl, reply.testMode);
+                },
                 () => { WebBrowserBridge.CopyText(reply.completionCode); ShowCompletedWithCode(reply); },
                 hasUrl ? "Complete Study" : "OK", "Copy Code");
         }

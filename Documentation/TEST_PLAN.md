@@ -260,3 +260,12 @@ Before using the simulator for data collection, exercise the exact Unity build, 
 - Finish a sequence with Random code and `ShowResultsAtEnd` Yes. The end panel shows, in order, the debriefing, the results, and the code with **Copy Code**. Complete Study redirects.
 - Reopening the launch link shows the debriefing and code again.
 - With the Debriefing Message cleared, the standard Study Complete popup is unchanged.
+
+**Completion URL in test runs**
+- Give a study a Completion URL, then finish a sequence from **Save + Generate Secure Test URL** (server) or **Save + Generate Local Test URL** (Web Local Test).
+  - The end screen shows **Complete Study** and a **TEST MODE** line with the URL. It does not say "close this browser tab".
+  - **Complete Study** shows a Test Mode notice with the URL. The page does not navigate. **Copy Code** still works.
+- Check both end screens: with a Debriefing Message (the scrolling panel) and without one (the Study Complete popup).
+- Reopen the test link after finishing. The reload screens show the URL and never navigate.
+- A production launch with the same study redirects to the Completion URL.
+- A study with no Completion URL still shows "You may now close this browser tab." and an **OK** button.

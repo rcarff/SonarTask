@@ -779,7 +779,7 @@ static ExternalLaunchReply BuildExternalReply(ExternalStudyConfigDto study, Exte
         sequenceIndex = assignment.currentIndex,
         sequenceCount = count,
         experimentPackage = package,
-        completionUrl = testMode ? "" : study.completionUrl,
+        completionUrl = study.completionUrl ?? "",
         completionCode = completed ? assignment.completionCode ?? "" : "",
         autoStart = study.autoStart,
         showInstructions = study.showInstructions,
