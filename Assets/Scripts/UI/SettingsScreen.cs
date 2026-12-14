@@ -30,9 +30,13 @@ namespace SonarTask.UI
         readonly List<GroupEditorRow> groupEditors = new();
         Transform groupEditorList;
 
-        PopupDropdown providerDrop, modeDrop;
-        InputField externalStudyId, completionUrl;
-        Toggle autoStartToggle, showInstructionsToggle, enabledToggle;
+        PopupDropdown providerDrop, modeDrop, completionCodeDrop;
+        InputField externalStudyId, completionUrl, fixedCompletionCode;
+        Toggle autoStartToggle, showInstructionsToggle, enabledToggle, consentToggle;
+        Text consentStatus, debriefStatus;
+        bool editingStudySaved;
+        GameObject debriefEditor;
+        const int LocalConsentMaxBytes = 3 * 1024 * 1024, DebriefMaxChars = 65536;
         Text launchPreview;
         string generatedTestUrl = "";
         ExternalStudyConfig editingExternalStudy;
@@ -103,7 +107,7 @@ namespace SonarTask.UI
 
             Heading("Settings", "Choose one administration area. Re-authentication is not required again until the elevated Settings cookie expires.");
             HomeButton("Experiments", "Upload, inspect, and remove experiment packages.", ShowExperiments);
-            HomeButton("Common Audio Files", "Upload and remove shared sound files.", ShowCommonAudio);
+            HomeButton("Common Resource Files", "Upload and remove shared sound, image and video files.", ShowCommonResources);
             HomeButton("Results", "Search and download result files.", ShowResults);
             HomeButton("External Studies", "Configure Prolific, CloudResearch Connect, SONA, random groups, and counterbalanced sequences.", ShowExternalStudies);
             HomeButton("Account", "Change the Web operator password.", ShowAccount);
@@ -149,9 +153,10 @@ namespace SonarTask.UI
             BackToSettings();
         }
 
-        void ShowCommonAudio() {
-            ClearBody();Heading("Settings > Common Audio Files",AppState.IsLocalWebDevelopment?"Bundled shared sounds are read only. Rebuild after changing Sounds/.":"Upload .wav or .mp3 files, up to 64 MiB. Existing names cannot be replaced.");
-            var up=UIFactory.Button(AppState.IsLocalWebDevelopment?"Upload Audio (server only)":"Upload Audio",body,()=>WebBrowserBridge.PickFile(gameObject,nameof(OnSoundUploadEvent),"/api/admin/sounds/upload",".wav,.mp3",64*1024*1024,"sound"));UIFactory.Size(up,44);up.interactable=!AppState.IsLocalWebDevelopment;
+        // Shared Common Resources library: sounds, images and videos referenced as Resources/<name> from any package.
+        void ShowCommonResources() {
+            ClearBody();Heading("Settings > Common Resource Files",AppState.IsLocalWebDevelopment?"Bundled shared resources are read only. Rebuild after changing the project Resources/ folder.":"Upload sounds (.wav .mp3), images (.png .jpg) or videos (.mp4 .m4v .webm .mov), up to 64 MiB. Existing names cannot be replaced. Reference them as Resources/<name>.");
+            var up=UIFactory.Button(AppState.IsLocalWebDevelopment?"Upload File (server only)":"Upload File",body,()=>WebBrowserBridge.PickFile(gameObject,nameof(OnSoundUploadEvent),"/api/admin/resources/upload",CommonResources.UploadAccept,64*1024*1024,"file"));UIFactory.Size(up,44);up.interactable=!AppState.IsLocalWebDevelopment;
             var progress=UIFactory.Panel("UploadProgress",body);UIFactory.Size(progress,30);uploadProgressFill=UIFactory.Panel("Fill",progress.transform,new Color(.32f,.67f,.78f,1));uploadProgressFill.raycastTarget=false;var pr=uploadProgressFill.rectTransform;pr.anchorMin=Vector2.zero;pr.anchorMax=new Vector2(0,1);pr.offsetMin=pr.offsetMax=Vector2.zero;uploadProgressText=UIFactory.Text("Ready",progress.transform,14,TextAnchor.MiddleCenter);uploadProgressText.raycastTarget=false;
             soundList=UIFactory.ScrollList("SoundScroll",body);
             LoadCommonAudio();BackToSettings();
@@ -172,7 +177,7 @@ namespace SonarTask.UI
             var p=new SoundPreview{playIcon=icon,pauseIcon=pause,label=label};SetPreviewVisual(p,false);
             b.onClick.AddListener(()=>{
                 if(playingSound==name){WebBrowserBridge.AudioPreviewPause();return;}
-                var url=AppState.IsLocalWebDevelopment?"Sounds/"+Uri.EscapeDataString(name):"/api/sounds/"+Uri.EscapeDataString(name);
+                var url=CommonResourceUrl(name);
                 label.text="Loading";WebBrowserBridge.AudioPreviewPlay(gameObject,nameof(OnSoundPreviewEvent),url,name);
             });
             return p;
@@ -189,29 +194,33 @@ namespace SonarTask.UI
             }
         }
 
+        static string CommonResourceUrl(string name)=>AppState.IsLocalWebDevelopment?"Resources/"+Uri.EscapeDataString(name):"/api/resources/"+Uri.EscapeDataString(name);
+
         void StopSoundPreview() { WebBrowserBridge.AudioPreviewStop();playingSound=null;soundPreviews.Clear(); }
         void OnDisable() { StopSoundPreview(); }
 
         void LoadCommonAudio() {
             var list=soundList;if(!list)return;ClearChildren(list);StopSoundPreview();
-            StartCoroutine(Get<List<SoundRow>>(AppState.IsLocalWebDevelopment?"Sounds/index.json":"/api/admin/sounds",rows=>{
+            StartCoroutine(Get<List<SoundRow>>(AppState.IsLocalWebDevelopment?"Resources/index.json":"/api/admin/resources",rows=>{
                 if(!list || list!=soundList)return;
-                foreach(var x in rows ?? new List<SoundRow>()){var row=UIFactory.FixedRow("Sound",list,40,5);UIFactory.Size(UIFactory.Text(x.name+"  ("+x.size.ToString("N0")+" bytes)",row.transform,15),38,-1,-1,1);
-                    soundPreviews[x.name]=SoundPreviewButton(row.transform,x.name);
-                    var dl=UIFactory.Button("Download",row.transform,()=>WebBrowserBridge.DownloadUrl(AppState.IsLocalWebDevelopment?"Sounds/"+Uri.EscapeDataString(x.name):"/api/admin/sounds/"+Uri.EscapeDataString(x.name)+"/download",x.name));UIFactory.Size(dl,38,110);
-                    var del=UIFactory.Button(AppState.IsLocalWebDevelopment?"Read only":"Delete",row.transform,()=>Modal.Show(Manager.Root,"Delete sound","Delete '"+x.name+"'?",()=>StartCoroutine(DeleteCommonAudio(x.name)),()=>{},"Delete","Cancel"));UIFactory.Size(del,38,100);del.interactable=!AppState.IsLocalWebDevelopment;}
+                foreach(var x in rows ?? new List<SoundRow>()){var row=UIFactory.FixedRow("Resource",list,40,5);UIFactory.Size(UIFactory.Text(x.name+"  ("+x.size.ToString("N0")+" bytes)",row.transform,15),38,-1,-1,1);
+                    // Audio previews in place; images and videos open in a new browser tab.
+                    if(CommonResources.IsAudio(x.name))soundPreviews[x.name]=SoundPreviewButton(row.transform,x.name);
+                    else{var view=UIFactory.Button(CommonResources.IsVideo(x.name)?"View Video":"View Image",row.transform,()=>WebBrowserBridge.OpenUrl(CommonResourceUrl(x.name)),14);UIFactory.Size(view,38,96);}
+                    var dl=UIFactory.Button("Download",row.transform,()=>WebBrowserBridge.DownloadUrl(AppState.IsLocalWebDevelopment?"Resources/"+Uri.EscapeDataString(x.name):"/api/admin/resources/"+Uri.EscapeDataString(x.name)+"/download",x.name));UIFactory.Size(dl,38,110);
+                    var del=UIFactory.Button(AppState.IsLocalWebDevelopment?"Read only":"Delete",row.transform,()=>Modal.Show(Manager.Root,"Delete file","Delete '"+x.name+"'?",()=>StartCoroutine(DeleteCommonAudio(x.name)),()=>{},"Delete","Cancel"));UIFactory.Size(del,38,100);del.interactable=!AppState.IsLocalWebDevelopment;}
             },e=>status.text=FriendlyServerMessage(e)));
         }
 
         IEnumerator DeleteCommonAudio(string name) {
-            using var r=UnityWebRequest.Delete("/api/admin/sounds/"+Uri.EscapeDataString(name));r.downloadHandler=new DownloadHandlerBuffer();yield return r.SendWebRequest(); CheckElevation(r);
-            if(r.result==UnityWebRequest.Result.Success)LoadCommonAudio();else Modal.Show(Manager.Root,"Unable to delete sound",FriendlyServerMessage(r.downloadHandler.text));
+            using var r=UnityWebRequest.Delete("/api/admin/resources/"+Uri.EscapeDataString(name));r.downloadHandler=new DownloadHandlerBuffer();yield return r.SendWebRequest(); CheckElevation(r);
+            if(r.result==UnityWebRequest.Result.Success)LoadCommonAudio();else Modal.Show(Manager.Root,"Unable to delete file",FriendlyServerMessage(r.downloadHandler.text));
         }
 
         public void OnSoundUploadEvent(string payload) {
             if(AppState.IsLocalWebDevelopment || string.IsNullOrEmpty(payload))return;
             var p=payload.Split(new[]{'|'},3);
-            switch(p[0]){case "START":SetUploadProgress(0,"Uploading sound...");break;case "PROGRESS":if(p.Length>1 && int.TryParse(p[1],out var pct))SetUploadProgress(pct/100f,"Uploading... "+pct+"%");break;case "PROCESSING":SetUploadProgress(1,"Installing sound...");break;case "OK":SetUploadProgress(1,"Upload successful");LoadCommonAudio();break;case "ERR":if(p.Length>1 && p[1]=="401")LockSettings();SetUploadProgress(0,"Upload failed");Modal.Show(Manager.Root,"Sound upload failed",p.Length>2?FriendlyServerMessage(p[2]):payload);break;}
+            switch(p[0]){case "START":SetUploadProgress(0,"Uploading file...");break;case "PROGRESS":if(p.Length>1 && int.TryParse(p[1],out var pct))SetUploadProgress(pct/100f,"Uploading... "+pct+"%");break;case "PROCESSING":SetUploadProgress(1,"Installing file...");break;case "OK":SetUploadProgress(1,"Upload successful");LoadCommonAudio();break;case "ERR":if(p.Length>1 && p[1]=="401")LockSettings();SetUploadProgress(0,"Upload failed");Modal.Show(Manager.Root,"File upload failed",p.Length>2?FriendlyServerMessage(p[2]):payload);break;}
         }
 
         void LockSettings() { StopSoundPreview();passwordInput.text="";passwordInput.gameObject.SetActive(true);unlockButton.gameObject.SetActive(true);unlockButton.interactable=true;body.gameObject.SetActive(false);status.text="Settings authorization expired. Re-enter the operator password."; }
@@ -269,7 +278,7 @@ namespace SonarTask.UI
                 {
                     var card = UIFactory.Panel("ExternalStudy", list, new Color(.065f,.075f,.09f,1)); UIFactory.Size(card, 110, -1, 0); UIFactory.VLayout(card.transform, 2, 6);
                     var summary = UIFactory.Text(
-                        $"{ExternalStudyService.ProviderDisplay(x.provider)}  |  {x.providerStudyId}  |  {ExternalStudyService.AssignmentModeDisplay(x.assignmentMode)}  |  {(x.enabled ? "Enabled" : "Disabled")}\n" +
+                        $"{ExternalStudyService.ProviderDisplay(x.provider)}  |  {x.providerStudyId}  |  {ExternalStudyService.AssignmentModeDisplay(x.assignmentMode)}  |  {CompletionCodeSummary(x)}{(x.consentEnabled && !string.IsNullOrEmpty(x.consentFileName) ? "  |  Consent" : "")}{(string.IsNullOrWhiteSpace(x.debriefingMarkdown) ? "" : "  |  Debrief")}  |  {(x.enabled ? "Enabled" : "Disabled")}\n" +
                         $"Production: {x.assignedCount} assigned / {x.completedCount} completed    Test: {x.testAssignedCount} assigned / {x.testCompletedCount} completed" + GroupCounts(x),
                         card.transform, 13, TextAnchor.MiddleLeft);
                     UIFactory.Size(summary, 66);
@@ -287,6 +296,12 @@ namespace SonarTask.UI
             else StartCoroutine(Get<List<ExternalStudyConfig>>("/api/admin/external-studies", render, e => status.text = FriendlyServerMessage(e)));
         }
 
+        static string CompletionCodeSummary(ExternalStudyConfig x) => ExternalStudyService.NormalizeCompletionCodeMode(x.completionCodeMode) switch {
+            "Random" => "Code: Random",
+            "Fixed" => "Code: " + x.completionCode,
+            _ => "No code"
+        };
+
         static string GroupCounts(ExternalStudyConfig x)
         {
             if (x.groups == null || x.groups.Count == 0) return "";
@@ -297,6 +312,7 @@ namespace SonarTask.UI
         {
             editingExternalStudy = row ?? NewStudy();
             ClearBody();
+            editingStudySaved = row != null;
             Heading("Settings > External Studies > " + (row == null ? "Add" : "Edit"),
                 "Assignment is persistent by participant ID. Balanced Random and Counterbalanced keep group allocation approximately even; Random uses group weights independently.");
 
@@ -310,12 +326,41 @@ namespace SonarTask.UI
 
             completionUrl = UIFactory.Input("Completion URL (optional)", body); UIFactory.Size(completionUrl, 40); completionUrl.text = editingExternalStudy.completionUrl ?? "";
 
+            // Study completion code, shown when the whole sequence finishes. Experiments' own ShowCompletionCode is ignored here.
+            var codeRow = UIFactory.FixedRow("CompletionCode", body, 40, 8, 0, TextAnchor.MiddleCenter);
+            completionCodeDrop = UIFactory.PopupDropdown("Completion Code", codeRow.transform); UIFactory.Size(completionCodeDrop, 40, 330);
+            completionCodeDrop.SetOptions(new[] { "No completion code", "Random completion code per participant", "Fixed completion code" }, CompletionCodeIndex(editingExternalStudy.completionCodeMode), false);
+            fixedCompletionCode = UIFactory.Input("Fixed completion code (letters and numbers)", codeRow.transform); UIFactory.Size(fixedCompletionCode, 40, -1, -1, 1);
+            fixedCompletionCode.characterValidation = InputField.CharacterValidation.Alphanumeric; fixedCompletionCode.characterLimit = 32;
+            fixedCompletionCode.text = editingExternalStudy.completionCode ?? "";
+            fixedCompletionCode.interactable = SelectedCompletionCodeMode() == "Fixed";
+            completionCodeDrop.ValueChanged += _ => { fixedCompletionCode.interactable = SelectedCompletionCodeMode() == "Fixed"; status.text = CompletionCodeHelp(SelectedCompletionCodeMode()); };
+
             var toggles = UIFactory.FixedRow("Flags", body, 38, 14, 0, TextAnchor.MiddleCenter);
             autoStartToggle = UIFactory.Toggle("Auto Start", toggles.transform); UIFactory.Size(autoStartToggle, 36, 150); autoStartToggle.isOn = editingExternalStudy.autoStart;
             showInstructionsToggle = UIFactory.Toggle("Show Instructions", toggles.transform); UIFactory.Size(showInstructionsToggle, 36, 180); showInstructionsToggle.isOn = editingExternalStudy.showInstructions;
             enabledToggle = UIFactory.Toggle("Enabled", toggles.transform); UIFactory.Size(enabledToggle, 36, 130); enabledToggle.isOn = editingExternalStudy.enabled;
 
-            var expHelp = UIFactory.Text("Loading installed experiment package names…", body, 13, TextAnchor.MiddleLeft); UIFactory.Size(expHelp, 34);
+            // Consent form: a PDF the participant must accept ("I Consent") before the study starts.
+            var consentRow = UIFactory.FixedRow("ConsentForm", body, 36, 6, 0, TextAnchor.MiddleLeft);
+            consentToggle = UIFactory.Toggle("Consent Form", consentRow.transform); UIFactory.Size(consentToggle, 34, 150); consentToggle.isOn = editingExternalStudy.consentEnabled;
+            consentStatus = UIFactory.Text("", consentRow.transform, 13, TextAnchor.MiddleLeft); UIFactory.Size(consentStatus, 34, -1, -1, 1);
+            var consentUp = UIFactory.Button("Upload PDF", consentRow.transform, UploadConsentForm, 13); UIFactory.Size(consentUp, 32, 96);
+            var consentDl = UIFactory.Button("Download", consentRow.transform, DownloadConsentForm, 13); UIFactory.Size(consentDl, 32, 86);
+            var consentRm = UIFactory.Button("Remove", consentRow.transform, RemoveConsentForm, 13); UIFactory.Size(consentRm, 32, 76);
+            consentToggle.onValueChanged.AddListener(_ => status.text = ConsentHelp());
+            RefreshConsentStatus();
+
+            // Debriefing message: Markdown shown at the end instead of the standard completion message.
+            var debriefRow = UIFactory.FixedRow("Debriefing", body, 36, 6, 0, TextAnchor.MiddleLeft);
+            var debriefLabel = UIFactory.Text("Debriefing Message", debriefRow.transform, 16, TextAnchor.MiddleLeft); UIFactory.Size(debriefLabel, 34, 150);
+            debriefStatus = UIFactory.Text("", debriefRow.transform, 13, TextAnchor.MiddleLeft); UIFactory.Size(debriefStatus, 34, -1, -1, 1);
+            var debriefEdit = UIFactory.Button("Edit", debriefRow.transform, ShowDebriefEditor, 13); UIFactory.Size(debriefEdit, 32, 56);
+            var debriefUp = UIFactory.Button("Upload .md", debriefRow.transform, () => WebBrowserBridge.PickTextFile(gameObject, nameof(OnDebriefFileEvent), ".md,.markdown,.txt,text/markdown,text/plain", DebriefMaxChars * 4), 13); UIFactory.Size(debriefUp, 32, 96);
+            var debriefDl = UIFactory.Button("Download .md", debriefRow.transform, DownloadDebrief, 13); UIFactory.Size(debriefDl, 32, 106);
+            RefreshDebriefStatus();
+
+            var expHelp = UIFactory.Text("Loading installed experiment package names…", body, 13, TextAnchor.MiddleLeft); UIFactory.Size(expHelp, 26);
 
             var groupHeader = UIFactory.FixedRow("GroupHeader", body, 34, 6, 0, TextAnchor.MiddleCenter);
             var gl = UIFactory.Text("Groups / Sequences", groupHeader.transform, 17, TextAnchor.MiddleLeft); UIFactory.Size(gl, 32, -1, -1, 1);
@@ -327,7 +372,7 @@ namespace SonarTask.UI
             foreach (var g in editingExternalStudy.groups) AddGroupEditor(g, groupEditorList);
 
             generatedTestUrl = "";
-            launchPreview = UIFactory.Text("Launch URL will appear after the provider/study ID is entered.", body, 13, TextAnchor.MiddleLeft); UIFactory.Size(launchPreview, 68);
+            launchPreview = UIFactory.Text("Launch URL will appear after the provider/study ID is entered.", body, 13, TextAnchor.MiddleLeft); UIFactory.Size(launchPreview, 56);
             providerDrop.ValueChanged += _ => RefreshLaunchPreview();
             modeDrop.ValueChanged += _ => { RefreshLaunchPreview(); status.text = AssignmentHelp(SelectedMode()); };
             externalStudyId.onValueChanged.AddListener(_ => RefreshLaunchPreview());
@@ -439,9 +484,13 @@ namespace SonarTask.UI
             x.providerStudyId = (externalStudyId.text ?? "").Trim();
             x.assignmentMode = SelectedMode();
             x.completionUrl = (completionUrl.text ?? "").Trim();
+            x.completionCodeMode = SelectedCompletionCodeMode();
+            x.completionCode = x.completionCodeMode == "Fixed" ? (fixedCompletionCode.text ?? "").Trim() : "";
             x.autoStart = autoStartToggle.isOn;
             x.showInstructions = showInstructionsToggle.isOn;
             x.enabled = enabledToggle.isOn;
+            x.consentEnabled = consentToggle != null && consentToggle.isOn;
+            x.debriefingMarkdown = (x.debriefingMarkdown ?? "").Replace("\r\n", "\n");
             x.groups = new List<ExternalStudyGroup>();
 
             foreach (var g in groupEditors)
@@ -477,6 +526,12 @@ namespace SonarTask.UI
             }
             if (!string.IsNullOrWhiteSpace(x.completionUrl) && !Uri.TryCreate(x.completionUrl, UriKind.Absolute, out _))
                 return "Completion URL must be an absolute URL or left blank.";
+            if (x.completionCodeMode == "Fixed" && !ExternalStudyService.IsValidFixedCompletionCode(x.completionCode))
+                return "Fixed completion code must be 1-32 letters and numbers only.";
+            if (x.consentEnabled && string.IsNullOrEmpty(x.consentFileName))
+                return "Consent Form is checked but no consent PDF is uploaded. Upload a PDF or clear the Consent Form box.";
+            if ((x.debriefingMarkdown ?? "").Length > DebriefMaxChars)
+                return "The Debriefing Message is longer than 64 KB.";
             return null;
         }
 
@@ -528,6 +583,7 @@ namespace SonarTask.UI
             status.text = "Saving External Study before generating the secure test URL...";
             StartCoroutine(PostJson("/api/admin/external-studies", x, _ =>
             {
+                editingStudySaved = true; RefreshConsentStatus();
                 StartCoroutine(PostJson("/api/admin/external-studies/" + UnityWebRequest.EscapeURL(x.id) + "/test-token", new { }, text => {
                     try
                     {
@@ -772,6 +828,180 @@ namespace SonarTask.UI
             body.gameObject.SetActive(true);
             experimentList = null; soundList = null; resultList = null; filter = null; uploadProgressFill = null; uploadProgressText = null;
             groupEditors.Clear(); editorExperiments.Clear(); groupEditorList = null;
+            consentToggle = null; consentStatus = null; debriefStatus = null;
+            if (debriefEditor) Destroy(debriefEditor); debriefEditor = null;
+        }
+
+        // ---------- External study: consent form ----------
+
+        string ConsentHelp() => "Consent Form: participants see the uploaded PDF (with a download button) and must select I Consent before the study starts. " +
+            "The consent time is saved with the assignment and in each result .meta.json. Save the study to apply the checkbox.";
+
+        void RefreshConsentStatus()
+        {
+            if (!consentStatus || editingExternalStudy == null) return;
+            var x = editingExternalStudy;
+            if (!AppState.IsLocalWebDevelopment && !editingStudySaved) consentStatus.text = "Save the study first";
+            else if (string.IsNullOrEmpty(x.consentFileName)) consentStatus.text = "No PDF uploaded";
+            else consentStatus.text = x.consentFileName + (x.consentFileSize > 0 ? $" ({Math.Max(1, x.consentFileSize / 1024):N0} KB)" : "");
+        }
+
+        string ConsentAdminUrl() => "/api/admin/external-studies/" + UnityWebRequest.EscapeURL(editingExternalStudy.id) + "/consent";
+
+        void UploadConsentForm()
+        {
+            if (editingExternalStudy == null) return;
+            if (AppState.IsLocalWebDevelopment)
+            {
+                WebBrowserBridge.PickFileToLocal(gameObject, nameof(OnLocalConsentEvent), ExternalStudyService.LocalConsentKey(editingExternalStudy.id), ".pdf,application/pdf", LocalConsentMaxBytes);
+                return;
+            }
+            if (!editingStudySaved) { status.text = "Save the External Study first, then upload its consent form PDF."; return; }
+            WebBrowserBridge.PickFile(gameObject, nameof(OnConsentUploadEvent), ConsentAdminUrl(), ".pdf,application/pdf", 64 * 1024 * 1024, "consent form");
+        }
+
+        [Serializable] sealed class ConsentUploadReply { public bool ok; public string message, consentFileName; public long consentFileSize; }
+
+        public void OnConsentUploadEvent(string payload)
+        {
+            if (string.IsNullOrEmpty(payload)) return;
+            var p = payload.Split(new[] { '|' }, 3);
+            switch (p[0])
+            {
+                case "START": status.text = "Uploading consent form..."; break;
+                case "PROGRESS": if (p.Length > 1) status.text = "Uploading consent form... " + p[1] + "%"; break;
+                case "OK":
+                    try
+                    {
+                        var r = JsonConvert.DeserializeObject<ConsentUploadReply>(p.Length > 1 ? p[1] : "");
+                        editingExternalStudy.consentFileName = r?.consentFileName ?? "ConsentForm.pdf";
+                        editingExternalStudy.consentFileSize = r?.consentFileSize ?? 0;
+                    }
+                    catch { editingExternalStudy.consentFileName = "ConsentForm.pdf"; }
+                    if (consentToggle) consentToggle.isOn = true;
+                    RefreshConsentStatus();
+                    status.text = "Consent form uploaded. Select Save to apply the Consent Form setting.";
+                    break;
+                case "ERR":
+                    if (p.Length > 1 && p[1] == "401") LockSettings();
+                    status.text = "Consent form upload failed: " + (p.Length > 2 ? FriendlyServerMessage(p[2]) : payload);
+                    break;
+            }
+        }
+
+        public void OnLocalConsentEvent(string payload)
+        {
+            if (string.IsNullOrEmpty(payload)) return;
+            var p = payload.Split(new[] { '|' }, 3);
+            if (p[0] == "OK" && editingExternalStudy != null)
+            {
+                editingExternalStudy.consentFileName = p.Length > 1 ? p[1] : "ConsentForm.pdf";
+                long.TryParse(p.Length > 2 ? p[2] : "0", out editingExternalStudy.consentFileSize);
+                if (consentToggle) consentToggle.isOn = true;
+                RefreshConsentStatus();
+                status.text = "Consent form stored in this browser's local test storage. Select Save to apply it. Local test URLs opened in another browser profile cannot see it.";
+            }
+            else status.text = "Consent form upload failed: " + (p.Length > 1 ? p[1] : payload);
+        }
+
+        void DownloadConsentForm()
+        {
+            var x = editingExternalStudy;
+            if (x == null || string.IsNullOrEmpty(x.consentFileName)) { status.text = "No consent form PDF is uploaded."; return; }
+            if (AppState.IsLocalWebDevelopment) WebBrowserBridge.LocalFileDownload(ExternalStudyService.LocalConsentKey(x.id), x.consentFileName);
+            else WebBrowserBridge.DownloadUrl(ConsentAdminUrl(), x.consentFileName);
+        }
+
+        void RemoveConsentForm()
+        {
+            var x = editingExternalStudy;
+            if (x == null || string.IsNullOrEmpty(x.consentFileName)) { status.text = "No consent form PDF is uploaded."; return; }
+            Modal.Show(Manager.Root, "Remove consent form", $"Remove the consent form '{x.consentFileName}' from this study?", () => {
+                if (AppState.IsLocalWebDevelopment)
+                {
+                    WebBrowserBridge.LocalFileRemove(ExternalStudyService.LocalConsentKey(x.id));
+                    ConsentRemoved("Consent form removed. Select Save to apply.");
+                }
+                else StartCoroutine(DeleteConsentRequest());
+            }, () => { }, "Remove", "Cancel");
+        }
+
+        IEnumerator DeleteConsentRequest()
+        {
+            using var r = new UnityWebRequest(ConsentAdminUrl(), "DELETE") { downloadHandler = new DownloadHandlerBuffer() };
+            yield return r.SendWebRequest(); CheckElevation(r);
+            if (r.result == UnityWebRequest.Result.Success) ConsentRemoved("Consent form removed. Participants are no longer asked for consent.");
+            else status.text = FriendlyServerMessage(r.downloadHandler.text);
+        }
+
+        void ConsentRemoved(string message)
+        {
+            if (editingExternalStudy == null) return;
+            editingExternalStudy.consentFileName = ""; editingExternalStudy.consentFileSize = 0;
+            if (consentToggle) consentToggle.isOn = false;
+            RefreshConsentStatus();
+            status.text = message;
+        }
+
+        // ---------- External study: debriefing message ----------
+
+        void RefreshDebriefStatus()
+        {
+            if (!debriefStatus || editingExternalStudy == null) return;
+            var md = editingExternalStudy.debriefingMarkdown ?? "";
+            debriefStatus.text = string.IsNullOrWhiteSpace(md) ? "None (standard message)" : $"{md.Split('\n').Length} lines, {md.Length:N0} chars";
+        }
+
+        public void OnDebriefFileEvent(string payload)
+        {
+            if (string.IsNullOrEmpty(payload) || editingExternalStudy == null) return;
+            var p = payload.Split(new[] { '|' }, 3);
+            if (p[0] != "OK") { status.text = "Debriefing upload failed: " + (p.Length > 1 ? p[1] : payload); return; }
+            var text = (p.Length > 2 ? p[2] : "").Replace("\r\n", "\n");
+            if (text.Length > DebriefMaxChars) { status.text = "The Debriefing Message file is longer than 64 KB."; return; }
+            editingExternalStudy.debriefingMarkdown = text;
+            RefreshDebriefStatus();
+            status.text = "Debriefing Message loaded from " + (p.Length > 1 ? p[1] : "file") + ". Select Save to apply it.";
+        }
+
+        void DownloadDebrief()
+        {
+            var md = editingExternalStudy?.debriefingMarkdown ?? "";
+            if (string.IsNullOrWhiteSpace(md)) { status.text = "There is no Debriefing Message to download."; return; }
+            WebBrowserBridge.DownloadText("Debriefing.md", "text/markdown", md);
+        }
+
+        /// <summary>Full-screen multiline Markdown editor for the debriefing message, with a participant-view preview.</summary>
+        void ShowDebriefEditor()
+        {
+            if (editingExternalStudy == null) return;
+            if (debriefEditor) Destroy(debriefEditor);
+            var shade = UIFactory.Panel("DebriefEditorShade", Manager.Root, new Color(0, 0, 0, .78f)); var sr = shade.rectTransform; sr.anchorMin = Vector2.zero; sr.anchorMax = Vector2.one; sr.offsetMin = sr.offsetMax = Vector2.zero; shade.transform.SetAsLastSibling();
+            debriefEditor = shade.gameObject;
+            var box = UIFactory.Rect("DebriefEditor", shade.transform, new Vector2(.1f, .06f), new Vector2(.9f, .94f), Vector2.zero, Vector2.zero);
+            var bg = UIFactory.Panel("BG", box); bg.rectTransform.anchorMin = Vector2.zero; bg.rectTransform.anchorMax = Vector2.one; bg.rectTransform.offsetMin = bg.rectTransform.offsetMax = Vector2.zero; bg.gameObject.AddComponent<LayoutElement>().ignoreLayout = true;
+            UIFactory.VLayout(box, 8, 16);
+            UIFactory.Size(UIFactory.Text("Debriefing Message (Markdown)", box, 24, TextAnchor.MiddleCenter), 40);
+            UIFactory.Size(UIFactory.Text("Shown when the participant finishes the whole study, instead of the standard message, followed by any results and the completion code. " +
+                "Supports the instructions Markdown subset, including [links](https://example.org) and images/videos from Common Resources (Resources/name.png).", box, 13, TextAnchor.MiddleLeft), 40);
+            var input = UIFactory.Input("Type the debriefing message here (Markdown)...", box);
+            input.lineType = InputField.LineType.MultiLineNewline;
+            input.characterLimit = DebriefMaxChars;
+            input.textComponent.alignment = TextAnchor.UpperLeft; input.textComponent.fontSize = 15;
+            input.textComponent.horizontalOverflow = HorizontalWrapMode.Wrap; input.textComponent.verticalOverflow = VerticalWrapMode.Truncate;
+            if (input.placeholder is Text ph) { ph.alignment = TextAnchor.UpperLeft; ph.fontSize = 15; }
+            UIFactory.Size(input, 300, -1, 1);
+            input.text = editingExternalStudy.debriefingMarkdown ?? "";
+            var row = UIFactory.FixedRow("Buttons", box, 46, 10, 0, TextAnchor.MiddleCenter);
+            var preview = UIFactory.Button("Preview", row.transform, () => CompletionOverlay.Show(Manager.Root, "Study Complete (Preview)",
+                CompletionOverlay.BuildMarkdown(input.text, null, ExternalStudyService.NormalizeCompletionCodeMode(SelectedCompletionCodeMode()) == "None" ? "" : "PREVIEW-CODE", false), "", "")); UIFactory.Size(preview, 42, 130);
+            var clear = UIFactory.Button("Clear", row.transform, () => input.text = ""); UIFactory.Size(clear, 42, 110);
+            var done = UIFactory.Button("Done", row.transform, () => {
+                editingExternalStudy.debriefingMarkdown = (input.text ?? "").Replace("\r\n", "\n");
+                RefreshDebriefStatus(); Destroy(shade.gameObject); debriefEditor = null;
+                status.text = "Debriefing Message updated. Select Save to apply it.";
+            }); UIFactory.Size(done, 42, 130);
+            var cancel = UIFactory.Button("Cancel", row.transform, () => { Destroy(shade.gameObject); debriefEditor = null; }); UIFactory.Size(cancel, 42, 130);
         }
 
         static ExternalStudyConfig NewStudy() => new() {
@@ -789,6 +1019,13 @@ namespace SonarTask.UI
         static ExternalStudyConfig CloneStudy(ExternalStudyConfig x) => JsonConvert.DeserializeObject<ExternalStudyConfig>(JsonConvert.SerializeObject(x));
         static int ProviderIndex(string provider) => ExternalStudyService.NormalizeProvider(provider) switch { "connect" => 1, "sona" => 2, "generic" => 3, _ => 0 };
         static string ProviderKey(int ix) => ix switch { 1 => "connect", 2 => "sona", 3 => "generic", _ => "prolific" };
+        static int CompletionCodeIndex(string mode) => ExternalStudyService.NormalizeCompletionCodeMode(mode) switch { "Random" => 1, "Fixed" => 2, _ => 0 };
+        string SelectedCompletionCodeMode() => completionCodeDrop == null ? "None" : completionCodeDrop.Value switch { 1 => "Random", 2 => "Fixed", _ => "None" };
+        static string CompletionCodeHelp(string mode) => mode switch {
+            "Random" => "Random: each participant gets a new code (for example K7QMX-3PRDA) when the whole sequence finishes. It is saved with the final run's results.",
+            "Fixed" => "Fixed: every participant sees the code entered here when the whole sequence finishes, for example the provider's study completion code.",
+            _ => "No completion code is shown at the end of the study. Experiments' own ShowCompletionCode setting is ignored in External Studies."
+        };
         static int ModeIndex(string mode) => ExternalStudyService.NormalizeAssignmentMode(mode) switch { "Random" => 1, "BalancedRandom" => 2, "Counterbalanced" => 3, _ => 0 };
         string SelectedMode() => modeDrop == null ? "Fixed" : modeDrop.Value switch { 1 => "Random", 2 => "BalancedRandom", 3 => "Counterbalanced", _ => "Fixed" };
         static string AssignmentHelp(string mode) => ExternalStudyService.NormalizeAssignmentMode(mode) switch {

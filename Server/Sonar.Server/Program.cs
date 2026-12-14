@@ -13,14 +13,19 @@ using System.Threading.RateLimiting;
 
 var dataRoot = Environment.GetEnvironmentVariable("SONAR_DATA_ROOT") ?? "/data";
 var experimentRoot = Path.Combine(dataRoot, "experiments");
-var soundsRoot = Path.Combine(dataRoot, "sounds");
-Directory.CreateDirectory(soundsRoot);
-ExperimentFiles.SoundsRoot = soundsRoot;
+// Common Resource Files: flat shared library of sounds, images and videos (was "sounds" before FIXED44).
+var resourcesRoot = Path.Combine(dataRoot, "resources");
+Directory.CreateDirectory(resourcesRoot);
+CommonResourceFiles.MigrateLegacy(Path.Combine(dataRoot, "sounds"), resourcesRoot);
+ExperimentFiles.ResourcesRoot = resourcesRoot;
 var resultRoot = Path.Combine(dataRoot, "results");
 var configRoot = Path.Combine(dataRoot, "config");
 Directory.CreateDirectory(experimentRoot);
 Directory.CreateDirectory(resultRoot);
 Directory.CreateDirectory(configRoot);
+// External-study consent form PDFs, one per study: config/consent/<studyId>.pdf.
+ConsentFiles.Root = Path.Combine(configRoot, "consent");
+Directory.CreateDirectory(ConsentFiles.Root);
 var authFile = Path.Combine(configRoot, "auth.json");
 var dbFile = Path.Combine(configRoot, "sonar.db");
 const string CsvHeader = "Time,TotalElapsedTime,ExpElapsedTime,Phase,PhaseElapsedTimeSec,EventType,Signal_Type,Signal_ID,Signal_Bearing,Signal_Width,Signal_Alpha,BTH_SelectedSignals,BTH_SelectedBearing,Class_Selected,Class_Types,Class_Correct,Class_Confidence,Class_Feedback,Alert_Type,Alert_Text,Alert_Bearing,Alert_SignalId,RunId";
@@ -154,6 +159,24 @@ app.MapGet("/external/progress", async (HttpContext c) =>
     return Results.Ok(BuildExternalReply(study, assignment, testMode));
 }).RequireAuthorization();
 
+// Participant consent form: inline for the browser PDF viewer, or ?download=1 as an attachment.
+app.MapGet("/external/consent", async (HttpContext c, int? download) =>
+{
+    if (!TryParticipantClaims(c, out var studyId, out _)) return Results.Unauthorized();
+    var study = await Db.GetExternalStudyById(dbFile, studyId);
+    if (study == null || !study.consentEnabled || !ConsentFiles.Exists(study.id)) return Results.NotFound();
+    var name = string.IsNullOrWhiteSpace(study.consentFileName) ? "ConsentForm.pdf" : study.consentFileName;
+    return download == 1 ? Results.File(ConsentFiles.PathFor(study.id), "application/pdf", name) : Results.File(ConsentFiles.PathFor(study.id), "application/pdf");
+}).RequireAuthorization();
+
+// Records "I Consent". The first consent time is kept; repeated calls return it unchanged.
+app.MapPost("/external/consent", async (HttpContext c) =>
+{
+    if (!TryParticipantClaims(c, out var studyId, out var participantId)) return Results.Unauthorized();
+    var utc = await Db.RecordConsent(dbFile, studyId, participantId, IsExternalTest(c));
+    return utc == null ? Results.NotFound(new { ok = false, message = "External-study assignment was not found." }) : Results.Ok(new { ok = true, consentedUtc = utc });
+}).RequireAuthorization();
+
 // Experiment access is role-aware. Operators can access all packages; an external participant
 // may access only the experiment that is current in their persistent assigned sequence.
 app.MapGet("/experiments", async (HttpContext c) =>
@@ -175,54 +198,62 @@ app.MapGet("/experiments/{package}/assets/{**asset}", async (HttpContext c, stri
 {
     if (!await CanAccessPackage(c, dbFile, package)) return Results.Forbid();
     var f = SafeExperimentFile(experimentRoot, package, asset);
-    if(!File.Exists(f) && CommonSoundFiles.IsAudio(asset)){try{f=CommonSoundFiles.SafeFile(soundsRoot,asset);}catch(ArgumentException){return Results.NotFound();}}
+    // Missing package file: fall back to the Common Resources library (sounds, images, videos).
+    if(!File.Exists(f) && CommonResourceFiles.IsAllowed(asset)){try{f=CommonResourceFiles.SafeFile(resourcesRoot,asset);}catch(ArgumentException){return Results.NotFound();}}
     // Range processing lets browser <video>/<audio> elements seek within large assets.
     return File.Exists(f) ? Results.File(f, ContentType(f), enableRangeProcessing: true) : Results.NotFound();
 }).RequireAuthorization();
 
-app.MapGet("/sounds/{name}", (string name) => {
-    // Range processing lets the Settings audio preview (<audio>) seek and resume.
-    try { var f=CommonSoundFiles.SafeFile(soundsRoot,name);return CommonSoundFiles.IsAudio(f)&&File.Exists(f)?Results.File(f,ContentType(f),enableRangeProcessing:true):Results.NotFound(); }
-    catch(ArgumentException){return Results.BadRequest(new{message="Invalid sound name."});}
-}).RequireAuthorization();
+// Common Resource Files. /sounds/{name} is kept as an alias for clients cached from FIXED36-43.
+IResult ServeResource(string name) {
+    // Range processing lets <audio>/<video> elements seek and resume.
+    try { var f=CommonResourceFiles.SafeFile(resourcesRoot,name);return CommonResourceFiles.IsAllowed(f)&&File.Exists(f)?Results.File(f,ContentType(f),enableRangeProcessing:true):Results.NotFound(); }
+    catch(ArgumentException){return Results.BadRequest(new{message="Invalid resource name."});}
+}
+app.MapGet("/resources/{name}", (string name) => ServeResource(name)).RequireAuthorization();
+app.MapGet("/sounds/{name}", (string name) => ServeResource(name)).RequireAuthorization();
 
-app.MapGet("/admin/sounds/{name}/download", (HttpContext c,string name) => {
+app.MapGet("/admin/resources/{name}/download", (HttpContext c,string name) => {
     if(!Admin(c,authFile))return Results.Unauthorized();
-    try { var f=CommonSoundFiles.SafeFile(soundsRoot,name);return CommonSoundFiles.IsAudio(f)&&File.Exists(f)?Results.File(f,ContentType(f),Path.GetFileName(f)):Results.NotFound(); }
-    catch(ArgumentException){return Results.BadRequest(new{message="Invalid sound name."});}
+    try { var f=CommonResourceFiles.SafeFile(resourcesRoot,name);return CommonResourceFiles.IsAllowed(f)&&File.Exists(f)?Results.File(f,ContentType(f),Path.GetFileName(f)):Results.NotFound(); }
+    catch(ArgumentException){return Results.BadRequest(new{message="Invalid resource name."});}
 }).RequireAuthorization();
 
-app.MapGet("/admin/sounds", (HttpContext c) => Admin(c,authFile) ? Results.Ok(Directory.GetFiles(soundsRoot).Where(CommonSoundFiles.IsAudio).Select(f=>new{name=Path.GetFileName(f),size=new FileInfo(f).Length,modifiedUtc=File.GetLastWriteTimeUtc(f)}).OrderBy(x=>x.name)) : Results.Unauthorized()).RequireAuthorization();
+app.MapGet("/admin/resources", (HttpContext c) => Admin(c,authFile) ? Results.Ok(Directory.GetFiles(resourcesRoot).Where(CommonResourceFiles.IsAllowed).Select(f=>new{name=Path.GetFileName(f),size=new FileInfo(f).Length,modifiedUtc=File.GetLastWriteTimeUtc(f)}).OrderBy(x=>x.name)) : Results.Unauthorized()).RequireAuthorization();
 
-app.MapPost("/admin/sounds/upload", async (HttpContext c,IFormFile file) => {
+app.MapPost("/admin/resources/upload", async (HttpContext c,IFormFile file) => {
     if(!Admin(c,authFile))return Results.Unauthorized();
     string? temp=null;
     try {
-        var target=CommonSoundFiles.SafeFile(soundsRoot,file.FileName);
-        if(!CommonSoundFiles.IsAudio(target))return Results.BadRequest(new{message="Only .wav and .mp3 files are accepted."});
-        if(file.Length<=0)return Results.BadRequest(new{message="The selected sound is empty."});
+        var target=CommonResourceFiles.SafeFile(resourcesRoot,file.FileName);
+        if(!CommonResourceFiles.IsAllowed(target))return Results.BadRequest(new{message="Only sound (.wav .mp3), image (.png .jpg .jpeg) and video (.mp4 .m4v .webm .mov) files are accepted."});
+        if(file.Length<=0)return Results.BadRequest(new{message="The selected file is empty."});
         if(file.Length>64L*1024*1024)return Results.Json(new{message="Upload exceeds 64 MiB limit."},statusCode:413);
-        if(File.Exists(target))return Results.Conflict(new{message="A sound with this name already exists."});
-        temp=Path.Combine(soundsRoot,".upload-"+Guid.NewGuid().ToString("N"));
+        if(File.Exists(target))return Results.Conflict(new{message="A file with this name already exists."});
+        temp=Path.Combine(resourcesRoot,".upload-"+Guid.NewGuid().ToString("N"));
         await using(var output=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None))await file.CopyToAsync(output);
-        try{File.Move(temp,target,false);}catch(IOException)when(File.Exists(target)){return Results.Conflict(new{message="A sound with this name already exists."});}
-        return Results.Ok(new{message="Sound uploaded."});
+        try{File.Move(temp,target,false);}catch(IOException)when(File.Exists(target)){return Results.Conflict(new{message="A file with this name already exists."});}
+        return Results.Ok(new{message="File uploaded."});
     }catch(ArgumentException e){return Results.BadRequest(new{message=e.Message});}
     finally{if(temp!=null && File.Exists(temp))File.Delete(temp);}
 }).DisableAntiforgery().RequireAuthorization();
 
-app.MapDelete("/admin/sounds/{name}", (HttpContext c,string name) => {
+app.MapDelete("/admin/resources/{name}", async (HttpContext c,string name) => {
     if(!Admin(c,authFile))return Results.Unauthorized();
     try {
-        var target=CommonSoundFiles.SafeFile(soundsRoot,name);if(!File.Exists(target))return Results.NotFound();
-        var packages=new List<string>();
+        var target=CommonResourceFiles.SafeFile(resourcesRoot,name);if(!File.Exists(target))return Results.NotFound();
+        var fileName=Path.GetFileName(target);
+        var users=new List<string>();
         foreach(var dir in Directory.GetDirectories(experimentRoot)) {
             var definition=Path.Combine(dir,"experiment.json");if(!File.Exists(definition))continue;
-            try{using var doc=JsonDocument.Parse(File.ReadAllText(definition));if(CommonSoundFiles.References(doc.RootElement,dir,Path.GetFileName(target)))packages.Add(Path.GetFileName(dir));}
-            catch(JsonException){return Results.Conflict(new{message="Cannot check references in package "+Path.GetFileName(dir)+"; repair its experiment.json before deleting sounds."});}
+            try{using var doc=JsonDocument.Parse(File.ReadAllText(definition));if(CommonResourceFiles.References(doc.RootElement,dir,fileName))users.Add(Path.GetFileName(dir));}
+            catch(JsonException){return Results.Conflict(new{message="Cannot check references in package "+Path.GetFileName(dir)+"; repair its experiment.json before deleting common files."});}
+            if(!users.Contains(Path.GetFileName(dir)) && CommonResourceFiles.ReferencedByMarkdown(dir,fileName))users.Add(Path.GetFileName(dir));
         }
-        if(packages.Count>0)return Results.Conflict(new{message="Sound is referenced by packages: "+string.Join(", ",packages),packages});
-        File.Delete(target);return Results.Ok(new{message="Sound deleted."});
+        foreach(var study in await Db.ListExternalStudies(dbFile))
+            if(CommonResourceFiles.MarkdownReferences(study.debriefingMarkdown,null,fileName))users.Add("External Study "+study.providerStudyId+" (Debriefing Message)");
+        if(users.Count>0)return Results.Conflict(new{message="File is referenced by: "+string.Join(", ",users),packages=users});
+        File.Delete(target);return Results.Ok(new{message="File deleted."});
     }catch(ArgumentException e){return Results.BadRequest(new{message=e.Message});}
 }).RequireAuthorization();
 
@@ -262,6 +293,8 @@ app.MapPost("/results/runs", async (HttpContext c, RunStartRequest start) =>
             return Results.Forbid();
         if (!string.Equals(participantId, m.SubjectId, StringComparison.Ordinal))
             return Results.BadRequest("SubjectId does not match the authenticated external participant.");
+        if (progress.consentRequired)
+            return Results.Json(new { ok = false, message = "The participant has not accepted the study consent form." }, statusCode: 403);
 
         // Overwrite external metadata with server-authoritative assignment values.
         m = m with
@@ -278,7 +311,8 @@ app.MapPost("/results/runs", async (HttpContext c, RunStartRequest start) =>
             ExperimentSequence = assignment.experimentSequence.ToArray(),
             SequenceIndex = assignment.currentIndex + 1,
             SequenceCount = assignment.experimentSequence.Count,
-            ExternalTestMode = testMode
+            ExternalTestMode = testMode,
+            ConsentedUtc = assignment.consentedUtc ?? ""
         };
         externalContext = new RunExternalContext(m.RunId, study.id, participantId, assignment.currentIndex + 1, testMode);
     }
@@ -322,15 +356,27 @@ app.MapPost("/results/runs/{runId}/finish", async (HttpContext c, string runId, 
     var row = await Db.GetRun(dbFile, runId);
     if (row is null) return Results.NotFound();
     await Db.Finish(dbFile, runId, f.completed, f.terminationReason, f.endedUtc);
-    // Completion codes are client-generated XXXXX-XXXXX tokens; anything else is not stored.
-    var completionCode = f.completed && f.completionCode is { Length: <= 32 } code && System.Text.RegularExpressions.Regex.IsMatch(code, "^[A-Z0-9-]+$") ? code : "";
-    await RewriteMeta(Path.Combine(resultRoot, row.Value.meta), f.completed, f.terminationReason, f.endedUtc, completionCode);
+    var metaPath = Path.Combine(resultRoot, row.Value.meta);
+    var context = await Db.GetRunExternalContext(dbFile, runId);
+    if (context == null)
+    {
+        // Operator runs: completion codes are client-generated XXXXX-XXXXX tokens; anything else is not stored.
+        var completionCode = f.completed && f.completionCode is { Length: <= 32 } code && System.Text.RegularExpressions.Regex.IsMatch(code, "^[A-Z0-9-]+$") ? code : "";
+        await RewriteMeta(metaPath, f.completed, f.terminationReason, f.endedUtc, completionCode);
+        return Results.Ok(new { ok = true });
+    }
+
+    // External-study runs: per-experiment ShowCompletionCode is ignored. The study's code is issued by the
+    // server when the final step completes, and written to that final run's CSV and metadata.
+    var studyCode = "";
     if (f.completed)
     {
-        var context = await Db.GetRunExternalContext(dbFile, runId);
-        if (context != null)
-            await Db.CompleteExternalStep(dbFile, context.externalStudyId, context.participantId, context.sequenceIndexOneBased, context.testMode);
+        var study = await Db.GetExternalStudyById(dbFile, context.externalStudyId);
+        studyCode = await Db.CompleteExternalStep(dbFile, study, context.externalStudyId, context.participantId, context.sequenceIndexOneBased, context.testMode);
+        if (!string.IsNullOrEmpty(studyCode) && !await MetaHasCompletionCode(metaPath, studyCode))
+            await AppendCompletionCodeRow(Path.Combine(resultRoot, row.Value.csv), studyCode, runId);
     }
+    await RewriteMeta(metaPath, f.completed, f.terminationReason, f.endedUtc, studyCode);
     return Results.Ok(new { ok = true });
 }).RequireAuthorization();
 
@@ -465,7 +511,7 @@ app.MapPost("/admin/external-studies", async (HttpContext c, ExternalStudyConfig
 
     var existing = string.IsNullOrWhiteSpace(config.id) ? null : await Db.GetExternalStudyById(dbFile, config.id);
     if (existing != null && await Db.ExternalStudyAssignmentCount(dbFile, existing.id) > 0 && AllocationDefinitionChanged(existing, config))
-        return Results.Conflict(new { ok = false, message = "This external study already has participant assignments. Provider/study ID, assignment mode, and groups/sequences are locked. You may still change Enabled, Auto Start, Show Instructions, or Completion URL." });
+        return Results.Conflict(new { ok = false, message = "This external study already has participant assignments. Provider/study ID, assignment mode, and groups/sequences are locked. You may still change Enabled, Auto Start, Show Instructions, Completion URL, Completion Code, Consent Form, or Debriefing Message." });
 
     try
     {
@@ -476,6 +522,47 @@ app.MapPost("/admin/external-studies", async (HttpContext c, ExternalStudyConfig
     {
         return Results.Conflict(new { ok = false, message = "Another External Study mapping already uses this provider Study/Project ID." });
     }
+}).RequireAuthorization();
+
+// Consent form PDF for one study. The upload replaces any previous form; the file name is kept for downloads.
+app.MapPost("/admin/external-studies/{id}/consent", async (HttpContext c, string id, IFormFile file) =>
+{
+    if (!Admin(c, authFile)) return Results.Unauthorized();
+    var study = await Db.GetExternalStudyById(dbFile, id);
+    if (study == null) return Results.NotFound(new { ok = false, message = "External Study was not found. Save it before uploading a consent form." });
+    if (!string.Equals(Path.GetExtension(file.FileName), ".pdf", StringComparison.OrdinalIgnoreCase)) return Results.BadRequest(new { ok = false, message = "The consent form must be a .pdf file." });
+    if (file.Length <= 0) return Results.BadRequest(new { ok = false, message = "The selected PDF is empty." });
+    if (file.Length > 64L * 1024 * 1024) return Results.Json(new { ok = false, message = "Upload exceeds 64 MiB limit." }, statusCode: 413);
+    string target = ConsentFiles.PathFor(study.id), temp = target + ".upload-" + Guid.NewGuid().ToString("N");
+    try
+    {
+        await using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None)) await file.CopyToAsync(output);
+        var header = new byte[5];
+        await using (var check = File.OpenRead(temp)) { int n = await check.ReadAsync(header); if (n < 5 || Encoding.ASCII.GetString(header) != "%PDF-") return Results.BadRequest(new { ok = false, message = "The selected file is not a PDF document." }); }
+        File.Move(temp, target, true);
+    }
+    finally { if (File.Exists(temp)) File.Delete(temp); }
+    var name = ConsentFiles.DisplayName(file.FileName);
+    await Db.SetConsentFile(dbFile, study.id, name);
+    return Results.Ok(new { ok = true, message = "Consent form uploaded.", consentFileName = name, consentFileSize = file.Length });
+}).DisableAntiforgery().RequireAuthorization();
+
+app.MapGet("/admin/external-studies/{id}/consent", async (HttpContext c, string id) =>
+{
+    if (!Admin(c, authFile)) return Results.Unauthorized();
+    var study = await Db.GetExternalStudyById(dbFile, id);
+    if (study == null || !ConsentFiles.Exists(study.id)) return Results.NotFound(new { ok = false, message = "No consent form is uploaded." });
+    return Results.File(ConsentFiles.PathFor(study.id), "application/pdf", string.IsNullOrWhiteSpace(study.consentFileName) ? "ConsentForm.pdf" : study.consentFileName);
+}).RequireAuthorization();
+
+app.MapDelete("/admin/external-studies/{id}/consent", async (HttpContext c, string id) =>
+{
+    if (!Admin(c, authFile)) return Results.Unauthorized();
+    var study = await Db.GetExternalStudyById(dbFile, id);
+    if (study == null) return Results.NotFound(new { ok = false, message = "External Study was not found." });
+    ConsentFiles.Delete(study.id);
+    await Db.SetConsentFile(dbFile, study.id, "", disable: true);
+    return Results.Ok(new { ok = true, message = "Consent form removed." });
 }).RequireAuthorization();
 
 app.MapPost("/admin/external-studies/{id}/test-token", async (HttpContext c, string id) =>
@@ -511,6 +598,7 @@ app.MapDelete("/admin/external-studies/{id}", async (HttpContext c, string id) =
     if (await Db.ExternalStudyAssignmentCount(dbFile, id) > 0)
         return Results.Conflict(new { ok = false, message = "This external study has participant assignments and cannot be deleted. Disable it instead." });
     await Db.DeleteExternalStudy(dbFile, id);
+    try { ConsentFiles.Delete(id); } catch (ArgumentException) { }
     return Results.Ok(new { ok = true });
 }).RequireAuthorization();
 
@@ -602,6 +690,10 @@ static ExternalStudyConfigDto NormalizeStudy(ExternalStudyConfigDto c)
     c.providerStudyId = (c.providerStudyId ?? "").Trim();
     c.assignmentMode = NormalizeAssignmentMode(c.assignmentMode);
     c.completionUrl = (c.completionUrl ?? "").Trim();
+    c.completionCodeMode = CompletionCodes.NormalizeMode(c.completionCodeMode);
+    c.completionCode = c.completionCodeMode == "Fixed" ? (c.completionCode ?? "").Trim() : "";
+    c.debriefingMarkdown = (c.debriefingMarkdown ?? "").Replace("\r\n", "\n");
+    c.consentFileName ??= "";
     c.groups ??= new List<ExternalStudyGroupDto>();
     for (int i = 0; i < c.groups.Count; i++)
     {
@@ -634,6 +726,9 @@ static List<string> ValidateExternalStudy(ExternalStudyConfigDto c, string exper
         if (!Uri.TryCreate(c.completionUrl, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
             errors.Add("Completion URL must be an absolute HTTP/HTTPS URL.");
     }
+    if (c.completionCodeMode == "Fixed" && !System.Text.RegularExpressions.Regex.IsMatch(c.completionCode ?? "", "^[A-Za-z0-9]{1,32}$"))
+        errors.Add("Fixed completion code must be 1-32 letters and numbers only.");
+    if ((c.debriefingMarkdown ?? "").Length > 65536) errors.Add("The Debriefing Message must be 64 KB or shorter.");
     var ids = new HashSet<string>(StringComparer.Ordinal);
     foreach (var g in c.groups ?? new List<ExternalStudyGroupDto>())
     {
@@ -685,10 +780,15 @@ static ExternalLaunchReply BuildExternalReply(ExternalStudyConfigDto study, Exte
         sequenceCount = count,
         experimentPackage = package,
         completionUrl = testMode ? "" : study.completionUrl,
+        completionCode = completed ? assignment.completionCode ?? "" : "",
         autoStart = study.autoStart,
         showInstructions = study.showInstructions,
         completed = completed,
-        testMode = testMode
+        testMode = testMode,
+        consentRequired = !completed && study.consentEnabled && ConsentFiles.Exists(study.id) && string.IsNullOrEmpty(assignment.consentedUtc),
+        consentFileName = study.consentEnabled ? study.consentFileName ?? "" : "",
+        consentedUtc = assignment.consentedUtc ?? "",
+        debriefingMarkdown = study.debriefingMarkdown ?? ""
     };
 }
 
@@ -813,7 +913,7 @@ static IResult ZipDirectory(string dir, string topFolder, string download)
 static string ContentType(string f) => Path.GetExtension(f).ToLowerInvariant() switch
 {
     ".json" => "application/json", ".md" => "text/markdown; charset=utf-8", ".png" => "image/png", ".jpg" or ".jpeg" => "image/jpeg", ".wav" => "audio/wav", ".mp3" => "audio/mpeg",
-    ".gif" => "image/gif", ".mp4" or ".m4v" => "video/mp4", ".webm" => "video/webm", ".mov" => "video/quicktime", _ => "application/octet-stream"
+    ".gif" => "image/gif", ".mp4" or ".m4v" => "video/mp4", ".webm" => "video/webm", ".mov" => "video/quicktime", ".pdf" => "application/pdf", _ => "application/octet-stream"
 };
 
 static IResult ZipFiles(string[] files, string download)
@@ -913,6 +1013,41 @@ static async Task RewriteMeta(string path, bool completed, string reason, string
     await File.WriteAllTextAsync(path, JsonSerializer.Serialize(map, new JsonSerializerOptions { WriteIndented = true }));
 }
 
+static async Task<bool> MetaHasCompletionCode(string path, string code)
+{
+    if (!File.Exists(path)) return false;
+    using var d = JsonDocument.Parse(await File.ReadAllTextAsync(path));
+    return d.RootElement.TryGetProperty("CompletionCode", out var v) && v.ValueKind == JsonValueKind.String && v.GetString() == code;
+}
+
+// Appends the server-issued Completion_Code event. Elapsed times and Phase are copied from the last row
+// (EXP_Ended), matching where the client records the event for operator runs.
+static async Task AppendCompletionCodeRow(string csvPath, string code, string runId)
+{
+    if (!File.Exists(csvPath)) return;
+    var lines = (await File.ReadAllLinesAsync(csvPath)).Where(l => !string.IsNullOrWhiteSpace(l)).ToList();
+    var last = lines.Count > 1 ? SplitCsvLine(lines[^1]) : new List<string>();
+    float Col(int i) => last.Count > i && float.TryParse(last[i], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v) ? v : 0f;
+    var e = new ResultEventDto(DateTime.UtcNow.ToString("O"), Col(1), Col(2), Col(4), last.Count > 3 ? last[3] : "", "Completion_Code",
+        "", "", "", "", "", "", "", "", "", "", "", "", "", code, "", "", runId);
+    await File.AppendAllTextAsync(csvPath, ToCsv(e, runId) + Environment.NewLine, new UTF8Encoding(false));
+}
+
+static List<string> SplitCsvLine(string line)
+{
+    var cells = new List<string>(); var sb = new StringBuilder(); bool quoted = false;
+    for (int i = 0; i < line.Length; i++)
+    {
+        char ch = line[i];
+        if (quoted) { if (ch == '"') { if (i + 1 < line.Length && line[i + 1] == '"') { sb.Append('"'); i++; } else quoted = false; } else sb.Append(ch); }
+        else if (ch == '"') quoted = true;
+        else if (ch == ',') { cells.Add(sb.ToString()); sb.Clear(); }
+        else sb.Append(ch);
+    }
+    cells.Add(sb.ToString());
+    return cells;
+}
+
 static string ToCsv(ResultEventDto e, string run) => string.Join(",", new[]
 {
     e.TimeUtc, F(e.TotalElapsedTimeSec), F(e.ExpElapsedTimeSec), e.Phase, F(e.PhaseElapsedTimeSec), e.EventType,
@@ -936,8 +1071,32 @@ record ResetStudyDataRequest(bool deleteResults);
 record RunStartRequest(RunMetadata metadata, string definitionJson);
 record RunExternalContext(string runId, string externalStudyId, string participantId, int sequenceIndexOneBased, bool testMode);
 record ResultEventDto(string TimeUtc, float TotalElapsedTimeSec, float ExpElapsedTimeSec, float PhaseElapsedTimeSec, string Phase, string EventType, string Signal_Type, string Signal_ID, string Signal_Bearing, string Signal_Width, string Signal_Alpha, string BTH_SelectedSignals, string BTH_SelectedBearing, string Class_Selected, string Class_Types, string Class_Correct, string Class_Confidence, string Class_Feedback, string Alert_Type, string Alert_Text, string Alert_Bearing, string Alert_SignalId, string RunId);
-record RunMetadata(int ResultSchemaVersion, string RunId, string SubjectId, string OperatorId, string Location, string ExperimentPackage, string ExperimentName, string ExperimentVersion, string ExperimentDefinitionHash, string ApplicationVersion, string Platform, string StartedUtc, string EndedUtc, string TerminationReason, string WaterfallPalette, long RandomizationSeed, bool Completed, string LaunchMode, string RecruitmentProvider, string ProviderParticipantId, string ProviderStudyId, string ProviderSessionId, string ProviderAssignmentId, string ExternalStudyId, string AssignmentMode, string AssignmentGroup, string[] ExperimentSequence, int SequenceIndex, int SequenceCount, bool ExternalTestMode, bool LslEnabled = false, string LslMode = "Off", string LslSourceId = "");
+record RunMetadata(int ResultSchemaVersion, string RunId, string SubjectId, string OperatorId, string Location, string ExperimentPackage, string ExperimentName, string ExperimentVersion, string ExperimentDefinitionHash, string ApplicationVersion, string Platform, string StartedUtc, string EndedUtc, string TerminationReason, string WaterfallPalette, long RandomizationSeed, bool Completed, string LaunchMode, string RecruitmentProvider, string ProviderParticipantId, string ProviderStudyId, string ProviderSessionId, string ProviderAssignmentId, string ExternalStudyId, string AssignmentMode, string AssignmentGroup, string[] ExperimentSequence, int SequenceIndex, int SequenceCount, bool ExternalTestMode, bool LslEnabled = false, string LslMode = "Off", string LslSourceId = "", string ConsentedUtc = "");
 record AuthData(string Salt, string Hash, string AdminKey, int MemoryKb, int Iterations, int Parallelism);
+
+static class CompletionCodes
+{
+    public static string NormalizeMode(string? mode) => (mode ?? "").Trim().ToLowerInvariant() switch
+    {
+        "random" => "Random",
+        "fixed" => "Fixed",
+        _ => "None"
+    };
+
+    // Same alphabet and format as the client's ResultRecorder.NewCompletionCode: XXXXX-XXXXX, no 0/O, 1/I/L, U.
+    public static string New()
+    {
+        const string alphabet = "ABCDEFGHJKMNPQRSTVWXYZ23456789";
+        var sb = new StringBuilder(11); var b = new byte[1];
+        for (int i = 0; i < 10; i++)
+        {
+            do RandomNumberGenerator.Fill(b); while (b[0] >= 240); // rejection sampling keeps symbols equally likely
+            if (i == 5) sb.Append('-');
+            sb.Append(alphabet[b[0] % alphabet.Length]);
+        }
+        return sb.ToString();
+    }
+}
 
 sealed class ExternalStudyGroupDto
 {
@@ -958,9 +1117,19 @@ sealed class ExternalStudyConfigDto
     public string providerStudyId { get; set; } = "";
     public string assignmentMode { get; set; } = "Fixed";
     public string completionUrl { get; set; } = "";
+    // "None", "Random" (a new code per participant) or "Fixed" (completionCode for everyone).
+    public string completionCodeMode { get; set; } = "None";
+    public string completionCode { get; set; } = "";
     public bool autoStart { get; set; } = true;
     public bool showInstructions { get; set; } = true;
     public bool enabled { get; set; } = true;
+    // Consent form PDF (config/consent/<id>.pdf). consentFileName is managed only by the consent upload/delete
+    // endpoints; a study save never changes it. consentFileSize is filled when reading.
+    public bool consentEnabled { get; set; }
+    public string consentFileName { get; set; } = "";
+    public long consentFileSize { get; set; }
+    // Markdown shown at the end of the study instead of the standard completion message.
+    public string debriefingMarkdown { get; set; } = "";
     public List<ExternalStudyGroupDto> groups { get; set; } = new();
     public int assignedCount { get; set; }
     public int completedCount { get; set; }
@@ -981,6 +1150,10 @@ sealed class ExternalAssignmentRow
     public string status { get; set; } = "ACTIVE";
     public string assignedUtc { get; set; } = "";
     public string completedUtc { get; set; } = "";
+    // The study completion code issued when the sequence completed ("" until then).
+    public string completionCode { get; set; } = "";
+    // UTC time of "I Consent" on the study consent form ("" when not given / not required).
+    public string consentedUtc { get; set; } = "";
 }
 
 sealed class ExternalLaunchReply
@@ -1000,10 +1173,16 @@ sealed class ExternalLaunchReply
     public int sequenceCount { get; set; }
     public string experimentPackage { get; set; } = "";
     public string completionUrl { get; set; } = "";
+    // Sent only once the sequence is complete, so it cannot be read before the final run is saved.
+    public string completionCode { get; set; } = "";
     public bool autoStart { get; set; }
     public bool showInstructions { get; set; }
     public bool completed { get; set; }
     public bool testMode { get; set; }
+    public bool consentRequired { get; set; }
+    public string consentFileName { get; set; } = "";
+    public string consentedUtc { get; set; } = "";
+    public string debriefingMarkdown { get; set; } = "";
 }
 
 static class AuthStore
@@ -1036,7 +1215,7 @@ static class AuthStore
 
 static class ExperimentFiles
 {
-    public static string SoundsRoot = "";
+    public static string ResourcesRoot = "";
     public sealed class Summary
     {
         public string packageName { get; set; } = "";
@@ -1151,9 +1330,10 @@ static class ExperimentFiles
         }
     }
     static float Number(JsonElement x, string n, float d) => x.TryGetProperty(n, out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetSingle(out var f) ? f : d;
+    // Audio fields may fall back to the Common Resources library (optional Resources/ or legacy Sounds/ prefix).
     static bool CommonAudioExists(string rel,string label) {
         if(!label.EndsWith("AudioFile")&&!label.EndsWith("BackgroundAudio"))return false;
-        try{return CommonSoundFiles.IsAudio(rel)&&File.Exists(CommonSoundFiles.SafeFile(SoundsRoot,rel));}catch(ArgumentException){return false;}
+        try{return CommonResourceFiles.IsAudio(rel)&&File.Exists(CommonResourceFiles.SafeFile(ResourcesRoot,rel));}catch(ArgumentException){return false;}
     }
     static void CheckAsset(string root, string rel, string label, List<string> e)
     {
@@ -1168,24 +1348,76 @@ static class ExperimentFiles
     }
 }
 
-static class CommonSoundFiles {
+static class CommonResourceFiles {
+    static readonly string[] Prefixes={"Resources/","Sounds/"};
+    static readonly string[] AudioExt={".wav",".mp3"}, ImageExt={".png",".jpg",".jpeg"}, VideoExt={".mp4",".m4v",".webm",".mov"};
+    static readonly System.Text.RegularExpressions.Regex MediaPattern=new(@"!\[[^\]]*\]\(\s*([^)\s]+)");
+    // Accepts "name", "Resources/name" or the legacy "Sounds/name"; the library itself is flat.
     public static string Normalize(string name) {
-        if(name!=null && name.StartsWith("Sounds/",StringComparison.OrdinalIgnoreCase))name=name.Substring(7);
-        if(string.IsNullOrWhiteSpace(name)||name.Contains("..")||name.IndexOfAny("/\\<>:\"|?*".ToCharArray())>=0||name.IndexOfAny(Path.GetInvalidFileNameChars())>=0||name.Trim()!=name||name.EndsWith(".")||Array.Exists(name.ToCharArray(),char.IsControl))throw new ArgumentException("Common sounds require a flat file name.");
+        name=(name??"").Replace('\\','/');
+        foreach(var p in Prefixes) if(name.StartsWith(p,StringComparison.OrdinalIgnoreCase)){name=name.Substring(p.Length);break;}
+        if(string.IsNullOrWhiteSpace(name)||name.Contains("..")||name.IndexOfAny("/\\<>:\"|?*".ToCharArray())>=0||name.IndexOfAny(Path.GetInvalidFileNameChars())>=0||name.Trim()!=name||name.EndsWith(".")||Array.Exists(name.ToCharArray(),char.IsControl))throw new ArgumentException("Common resources require a flat file name.");
         return name;
     }
     public static string SafeFile(string root,string name)=>Path.Combine(root,Normalize(name));
-    public static bool IsAudio(string name)=>string.Equals(Path.GetExtension(name),".wav",StringComparison.OrdinalIgnoreCase)||string.Equals(Path.GetExtension(name),".mp3",StringComparison.OrdinalIgnoreCase);
+    static bool Has(string name,string[] ext)=>ext.Contains(Path.GetExtension(name??""),StringComparer.OrdinalIgnoreCase);
+    public static bool IsAudio(string name)=>Has(name,AudioExt);
+    public static bool IsAllowed(string name)=>Has(name,AudioExt)||Has(name,ImageExt)||Has(name,VideoExt);
+    static bool Matches(string rel,string name){try{return string.Equals(Normalize(rel),name,StringComparison.OrdinalIgnoreCase);}catch(ArgumentException){return false;}}
+    // experiment.json audio fields; a package-local file with the same relative path shadows the common one.
     public static bool References(JsonElement value,string package,string name) {
         if(value.ValueKind==JsonValueKind.Array)return value.EnumerateArray().Any(v=>References(v,package,name));
         if(value.ValueKind!=JsonValueKind.Object)return false;
         foreach(var p in value.EnumerateObject()) {
             if((p.Name=="AudioFile"||p.Name=="BackgroundAudio")&&p.Value.ValueKind==JsonValueKind.String){
-                var rel=p.Value.GetString()!;try{if(string.Equals(Normalize(rel),name,StringComparison.OrdinalIgnoreCase)&&!File.Exists(Path.Combine(package,rel)))return true;}catch(ArgumentException){}
+                var rel=p.Value.GetString()!;if(Matches(rel,name)&&!PackageHas(package,rel))return true;
             }
             if(References(p.Value,package,name))return true;
         }
         return false;
+    }
+    static bool PackageHas(string? package,string rel){if(package==null)return false;try{return File.Exists(Path.Combine(package,rel));}catch{return false;}}
+    // Markdown image/video lines (![alt](path)) in any .md file of the package.
+    public static bool ReferencedByMarkdown(string package,string name) {
+        foreach(var md in Directory.EnumerateFiles(package,"*.md",SearchOption.AllDirectories)) {
+            string text;try{text=File.ReadAllText(md);}catch(IOException){continue;}
+            if(MarkdownReferences(text,package,name))return true;
+        }
+        return false;
+    }
+    public static bool MarkdownReferences(string? markdown,string? package,string name) {
+        if(string.IsNullOrEmpty(markdown))return false;
+        foreach(System.Text.RegularExpressions.Match m in MediaPattern.Matches(markdown)){var rel=m.Groups[1].Value;if(Matches(rel,name)&&!PackageHas(package,rel))return true;}
+        return false;
+    }
+    // FIXED44: copy files from the old data/sounds folder that are not yet in data/resources. The old folder is left as is.
+    public static void MigrateLegacy(string legacy,string resources) {
+        try {
+            if(!Directory.Exists(legacy))return;
+            int copied=0;
+            foreach(var f in Directory.GetFiles(legacy)){if(Path.GetFileName(f).StartsWith("."))continue;var t=Path.Combine(resources,Path.GetFileName(f));if(!File.Exists(t)){File.Copy(f,t,false);copied++;}}
+            if(copied>0)Console.WriteLine($"SONAR: copied {copied} file(s) from the legacy sounds folder into Common Resources.");
+        } catch(Exception e){Console.Error.WriteLine("SONAR: legacy sounds migration failed: "+e.Message);}
+    }
+}
+
+static class ConsentFiles {
+    public static string Root = "";
+    static readonly System.Text.RegularExpressions.Regex SafeId = new("^[A-Za-z0-9_-]{1,64}$");
+    public static string PathFor(string studyId) {
+        if (!SafeId.IsMatch(studyId ?? "")) throw new ArgumentException("Invalid External Study ID.");
+        return Path.Combine(Root, studyId + ".pdf");
+    }
+    public static bool Exists(string studyId) { try { return File.Exists(PathFor(studyId)); } catch (ArgumentException) { return false; } }
+    public static long Size(string studyId) { try { var f = PathFor(studyId); return File.Exists(f) ? new FileInfo(f).Length : 0; } catch (ArgumentException) { return 0; } }
+    public static void Delete(string studyId) { var f = PathFor(studyId); if (File.Exists(f)) File.Delete(f); }
+    // Original file name for downloads: flat, printable, always ending in .pdf.
+    public static string DisplayName(string fileName) {
+        var name = Path.GetFileName(fileName ?? "").Trim();
+        name = new string(name.Where(ch => !char.IsControl(ch) && Array.IndexOf(Path.GetInvalidFileNameChars(), ch) < 0 && ch != '"').ToArray());
+        if (string.IsNullOrWhiteSpace(name)) name = "ConsentForm.pdf";
+        if (!name.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase)) name += ".pdf";
+        return name.Length > 120 ? name.Substring(name.Length - 120) : name;
     }
 }
 
@@ -1269,6 +1501,25 @@ CREATE TABLE IF NOT EXISTS run_external_test_context(
 );
 """;
         await q.ExecuteNonQueryAsync();
+        // Columns added after the original schema (FIXED43). Existing databases are upgraded in place.
+        await AddColumnIfMissing(c, "external_studies", "completion_code_mode", "TEXT NOT NULL DEFAULT 'None'");
+        await AddColumnIfMissing(c, "external_studies", "completion_code", "TEXT NOT NULL DEFAULT ''");
+        await AddColumnIfMissing(c, "external_assignments", "completion_code", "TEXT NOT NULL DEFAULT ''");
+        await AddColumnIfMissing(c, "external_test_assignments", "completion_code", "TEXT NOT NULL DEFAULT ''");
+        // FIXED44: consent form and debriefing message.
+        await AddColumnIfMissing(c, "external_studies", "consent_enabled", "INTEGER NOT NULL DEFAULT 0");
+        await AddColumnIfMissing(c, "external_studies", "consent_file_name", "TEXT NOT NULL DEFAULT ''");
+        await AddColumnIfMissing(c, "external_studies", "debriefing_markdown", "TEXT NOT NULL DEFAULT ''");
+        await AddColumnIfMissing(c, "external_assignments", "consented_utc", "TEXT NOT NULL DEFAULT ''");
+        await AddColumnIfMissing(c, "external_test_assignments", "consented_utc", "TEXT NOT NULL DEFAULT ''");
+    }
+
+    static async Task AddColumnIfMissing(SqliteConnection c, string table, string column, string definition)
+    {
+        var info = c.CreateCommand(); info.CommandText = $"PRAGMA table_info({table})";
+        await using (var r = await info.ExecuteReaderAsync())
+            while (await r.ReadAsync()) if (string.Equals(r.GetString(1), column, StringComparison.OrdinalIgnoreCase)) return;
+        var alter = c.CreateCommand(); alter.CommandText = $"ALTER TABLE {table} ADD COLUMN {column} {definition}"; await alter.ExecuteNonQueryAsync();
     }
 
     public static async Task Start(string f, RunMetadata m, string csv, string meta)
@@ -1343,7 +1594,7 @@ CREATE TABLE IF NOT EXISTS run_external_test_context(
     public static async Task<List<ExternalStudyConfigDto>> ListExternalStudies(string f)
     {
         await using var c = C(f); await c.OpenAsync(); var q = c.CreateCommand();
-        q.CommandText = "SELECT id,provider,provider_study_id,assignment_mode,completion_url,auto_start,show_instructions,enabled,groups_json FROM external_studies ORDER BY provider,provider_study_id";
+        q.CommandText = "SELECT id,provider,provider_study_id,assignment_mode,completion_url,auto_start,show_instructions,enabled,groups_json,completion_code_mode,completion_code,consent_enabled,consent_file_name,debriefing_markdown FROM external_studies ORDER BY provider,provider_study_id";
         var result = new List<ExternalStudyConfigDto>();
         await using (var r = await q.ExecuteReaderAsync())
             while (await r.ReadAsync()) result.Add(ReadStudy(r));
@@ -1354,7 +1605,7 @@ CREATE TABLE IF NOT EXISTS run_external_test_context(
     public static async Task<ExternalStudyConfigDto?> GetExternalStudy(string f, string provider, string providerStudyId)
     {
         await using var c = C(f); await c.OpenAsync(); var q = c.CreateCommand();
-        q.CommandText = "SELECT id,provider,provider_study_id,assignment_mode,completion_url,auto_start,show_instructions,enabled,groups_json FROM external_studies WHERE provider=$p AND provider_study_id=$s LIMIT 1";
+        q.CommandText = "SELECT id,provider,provider_study_id,assignment_mode,completion_url,auto_start,show_instructions,enabled,groups_json,completion_code_mode,completion_code,consent_enabled,consent_file_name,debriefing_markdown FROM external_studies WHERE provider=$p AND provider_study_id=$s LIMIT 1";
         q.Parameters.AddWithValue("$p", provider); q.Parameters.AddWithValue("$s", providerStudyId);
         await using var r = await q.ExecuteReaderAsync(); return await r.ReadAsync() ? ReadStudy(r) : null;
     }
@@ -1362,7 +1613,7 @@ CREATE TABLE IF NOT EXISTS run_external_test_context(
     public static async Task<ExternalStudyConfigDto?> GetExternalStudyById(string f, string id)
     {
         await using var c = C(f); await c.OpenAsync(); var q = c.CreateCommand();
-        q.CommandText = "SELECT id,provider,provider_study_id,assignment_mode,completion_url,auto_start,show_instructions,enabled,groups_json FROM external_studies WHERE id=$id LIMIT 1";
+        q.CommandText = "SELECT id,provider,provider_study_id,assignment_mode,completion_url,auto_start,show_instructions,enabled,groups_json,completion_code_mode,completion_code,consent_enabled,consent_file_name,debriefing_markdown FROM external_studies WHERE id=$id LIMIT 1";
         q.Parameters.AddWithValue("$id", id); await using var r = await q.ExecuteReaderAsync(); return await r.ReadAsync() ? ReadStudy(r) : null;
     }
 
@@ -1371,15 +1622,35 @@ CREATE TABLE IF NOT EXISTS run_external_test_context(
         await using var c = C(f); await c.OpenAsync(); var q = c.CreateCommand();
         var now = DateTime.UtcNow.ToString("O");
         q.CommandText = """
-INSERT INTO external_studies(id,provider,provider_study_id,assignment_mode,completion_url,auto_start,show_instructions,enabled,groups_json,created_utc,updated_utc)
-VALUES($id,$p,$s,$m,$c,$a,$i,$e,$g,$now,$now)
-ON CONFLICT(id) DO UPDATE SET provider=$p,provider_study_id=$s,assignment_mode=$m,completion_url=$c,auto_start=$a,show_instructions=$i,enabled=$e,groups_json=$g,updated_utc=$now;
+INSERT INTO external_studies(id,provider,provider_study_id,assignment_mode,completion_url,auto_start,show_instructions,enabled,groups_json,created_utc,updated_utc,completion_code_mode,completion_code,consent_enabled,debriefing_markdown)
+VALUES($id,$p,$s,$m,$c,$a,$i,$e,$g,$now,$now,$ccm,$cc,$ce,$dm)
+ON CONFLICT(id) DO UPDATE SET provider=$p,provider_study_id=$s,assignment_mode=$m,completion_url=$c,auto_start=$a,show_instructions=$i,enabled=$e,groups_json=$g,updated_utc=$now,completion_code_mode=$ccm,completion_code=$cc,consent_enabled=$ce,debriefing_markdown=$dm;
 """;
         q.Parameters.AddWithValue("$id", study.id); q.Parameters.AddWithValue("$p", study.provider); q.Parameters.AddWithValue("$s", study.providerStudyId);
         q.Parameters.AddWithValue("$m", study.assignmentMode); q.Parameters.AddWithValue("$c", study.completionUrl ?? ""); q.Parameters.AddWithValue("$a", study.autoStart ? 1 : 0);
         q.Parameters.AddWithValue("$i", study.showInstructions ? 1 : 0); q.Parameters.AddWithValue("$e", study.enabled ? 1 : 0);
         q.Parameters.AddWithValue("$g", JsonSerializer.Serialize(study.groups ?? new List<ExternalStudyGroupDto>())); q.Parameters.AddWithValue("$now", now);
+        q.Parameters.AddWithValue("$ccm", study.completionCodeMode ?? "None"); q.Parameters.AddWithValue("$cc", study.completionCode ?? "");
+        q.Parameters.AddWithValue("$ce", study.consentEnabled ? 1 : 0); q.Parameters.AddWithValue("$dm", study.debriefingMarkdown ?? "");
         await q.ExecuteNonQueryAsync();
+    }
+
+    // Consent form file name (set by upload, cleared by delete). Removing the form also turns the requirement off.
+    public static async Task SetConsentFile(string f, string id, string fileName, bool disable = false)
+    {
+        await using var c = C(f); await c.OpenAsync(); var q = c.CreateCommand();
+        q.CommandText = "UPDATE external_studies SET consent_file_name=$n,updated_utc=$now" + (disable ? ",consent_enabled=0" : "") + " WHERE id=$id";
+        q.Parameters.AddWithValue("$n", fileName ?? ""); q.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O")); q.Parameters.AddWithValue("$id", id);
+        await q.ExecuteNonQueryAsync();
+    }
+
+    /// <summary>Stores the first "I Consent" time on the assignment and returns the stored time (null if no assignment).</summary>
+    public static async Task<string?> RecordConsent(string f, string studyId, string participantId, bool testMode)
+    {
+        await using var c = C(f); await c.OpenAsync(); string table = testMode ? "external_test_assignments" : "external_assignments";
+        var u = c.CreateCommand(); u.CommandText = $"UPDATE {table} SET consented_utc=$u WHERE external_study_id=$id AND participant_id=$p AND consented_utc=''";
+        u.Parameters.AddWithValue("$u", DateTime.UtcNow.ToString("O")); u.Parameters.AddWithValue("$id", studyId); u.Parameters.AddWithValue("$p", participantId); await u.ExecuteNonQueryAsync();
+        return (await GetExternalAssignment(c, studyId, participantId, testMode))?.consentedUtc;
     }
 
     public static async Task<int> ExternalStudyAssignmentCount(string f, string id)
@@ -1452,31 +1723,44 @@ ON CONFLICT(id) DO UPDATE SET provider=$p,provider_study_id=$s,assignment_mode=$
     {
         string table = testMode ? "external_test_assignments" : "external_assignments";
         var q = c.CreateCommand();
-        q.CommandText = $"SELECT external_study_id,participant_id,session_id,provider_assignment_id,group_id,group_name,sequence_json,current_index,status,assigned_utc,completed_utc FROM {table} WHERE external_study_id=$id AND participant_id=$p LIMIT 1";
+        q.CommandText = $"SELECT external_study_id,participant_id,session_id,provider_assignment_id,group_id,group_name,sequence_json,current_index,status,assigned_utc,completed_utc,completion_code,consented_utc FROM {table} WHERE external_study_id=$id AND participant_id=$p LIMIT 1";
         q.Parameters.AddWithValue("$id", studyId); q.Parameters.AddWithValue("$p", participantId);
         await using var r = await q.ExecuteReaderAsync();
         if (!await r.ReadAsync()) return null;
         return new ExternalAssignmentRow
         {
             externalStudyId = r.GetString(0), participantId = r.GetString(1), sessionId = r.GetString(2), providerAssignmentId = r.GetString(3), groupId = r.GetString(4), groupName = r.GetString(5),
-            experimentSequence = JsonSerializer.Deserialize<List<string>>(r.GetString(6)) ?? new List<string>(), currentIndex = r.GetInt32(7), status = r.GetString(8), assignedUtc = r.GetString(9), completedUtc = r.GetString(10)
+            experimentSequence = JsonSerializer.Deserialize<List<string>>(r.GetString(6)) ?? new List<string>(), currentIndex = r.GetInt32(7), status = r.GetString(8), assignedUtc = r.GetString(9), completedUtc = r.GetString(10), completionCode = r.GetString(11), consentedUtc = r.GetString(12)
         };
     }
 
-    public static async Task CompleteExternalStep(string f, string studyId, string participantId, int sequenceIndexOneBased, bool testMode = false)
+    /// <summary>
+    /// Advances the assignment past the given step. When that completes the sequence, the study's completion
+    /// code is issued and stored on the assignment. Returns the issued code if the given step is the final one
+    /// of a completed assignment (also for a retried finish), otherwise "".
+    /// </summary>
+    public static async Task<string> CompleteExternalStep(string f, ExternalStudyConfigDto? study, string studyId, string participantId, int sequenceIndexOneBased, bool testMode = false)
     {
         await using var c = C(f); await c.OpenAsync(); string table = testMode ? "external_test_assignments" : "external_assignments"; await Exec(c, "BEGIN IMMEDIATE;");
         try
         {
             var row = await GetExternalAssignment(c, studyId, participantId, testMode);
-            if (row == null) { await Exec(c, "COMMIT;"); return; }
-            if (row.status == "COMPLETED" || sequenceIndexOneBased != row.currentIndex + 1) { await Exec(c, "COMMIT;"); return; }
+            if (row == null) { await Exec(c, "COMMIT;"); return ""; }
+            bool finalStep = sequenceIndexOneBased == row.experimentSequence.Count;
+            if (row.status == "COMPLETED" || sequenceIndexOneBased != row.currentIndex + 1) { await Exec(c, "COMMIT;"); return finalStep && row.status == "COMPLETED" ? row.completionCode ?? "" : ""; }
             int next = row.currentIndex + 1;
             bool done = next >= row.experimentSequence.Count;
+            string code = !done || study == null ? "" : CompletionCodes.NormalizeMode(study.completionCodeMode) switch
+            {
+                "Random" => CompletionCodes.New(),
+                "Fixed" => study.completionCode ?? "",
+                _ => ""
+            };
             var q = c.CreateCommand();
-            q.CommandText = $"UPDATE {table} SET current_index=$i,status=$s,completed_utc=$u WHERE external_study_id=$id AND participant_id=$p";
-            q.Parameters.AddWithValue("$i", next); q.Parameters.AddWithValue("$s", done ? "COMPLETED" : "ACTIVE"); q.Parameters.AddWithValue("$u", done ? DateTime.UtcNow.ToString("O") : ""); q.Parameters.AddWithValue("$id", studyId); q.Parameters.AddWithValue("$p", participantId);
+            q.CommandText = $"UPDATE {table} SET current_index=$i,status=$s,completed_utc=$u,completion_code=$cc WHERE external_study_id=$id AND participant_id=$p";
+            q.Parameters.AddWithValue("$i", next); q.Parameters.AddWithValue("$s", done ? "COMPLETED" : "ACTIVE"); q.Parameters.AddWithValue("$u", done ? DateTime.UtcNow.ToString("O") : ""); q.Parameters.AddWithValue("$cc", code); q.Parameters.AddWithValue("$id", studyId); q.Parameters.AddWithValue("$p", participantId);
             await q.ExecuteNonQueryAsync(); await Exec(c, "COMMIT;");
+            return done ? code : "";
         }
         catch { try { await Exec(c, "ROLLBACK;"); } catch { } throw; }
     }
@@ -1623,7 +1907,9 @@ ON CONFLICT(id) DO UPDATE SET provider=$p,provider_study_id=$s,assignment_mode=$
     {
         id = r.GetString(0), provider = r.GetString(1), providerStudyId = r.GetString(2), assignmentMode = r.GetString(3), completionUrl = r.GetString(4),
         autoStart = r.GetInt32(5) != 0, showInstructions = r.GetInt32(6) != 0, enabled = r.GetInt32(7) != 0,
-        groups = JsonSerializer.Deserialize<List<ExternalStudyGroupDto>>(r.GetString(8)) ?? new List<ExternalStudyGroupDto>()
+        groups = JsonSerializer.Deserialize<List<ExternalStudyGroupDto>>(r.GetString(8)) ?? new List<ExternalStudyGroupDto>(),
+        completionCodeMode = r.GetString(9), completionCode = r.GetString(10),
+        consentEnabled = r.GetInt32(11) != 0, consentFileName = r.GetString(12), consentFileSize = ConsentFiles.Size(r.GetString(0)), debriefingMarkdown = r.GetString(13)
     };
 
     static async Task FillStudyCounts(SqliteConnection c, ExternalStudyConfigDto study)

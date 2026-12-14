@@ -142,11 +142,11 @@ Before using the simulator for data collection, exercise the exact Unity build, 
 - Exercise LOFAR jitter/noise at defaults, phase, signal definition, override and instance levels. BTH must stay unchanged. Check max-of-row noise, empty row fallback, history reconstruction and 0..1 rejection.
 - Open long instructions, scroll by wheel and scrollbar, and close. Check phase-specific file and Instructions_Opened/Closed CSV events. The button is left of Start and disabled while Running.
 - AutoShowInstructions Yes with AutoStart Yes starts only after Close; AutoStart No waits for Start/Resume. Test first and later phases plus external-study launches.
-- Reference a common WAV/MP3 by bare name and Sounds/name, and verify package-local precedence. Reject traversal/nested common names.
+- Reference a common WAV/MP3 by bare name, `Resources/name` and legacy `Sounds/name`, and verify package-local precedence. Reject traversal/nested common names.
 - Unlock Web Settings: password/unlock controls disappear; expired elevation restores them for GET, POST, DELETE and browser uploads.
-- Common Audio Files: upload/list, duplicate 409, 64 MiB rejection, delete unused, block referenced with package list. Upload a package whose audio is common-only; accept it. Package-local shadowing permits deletion of the common file.
-- Settings downloads (FIXED41): Experiments > Download saves `<Package>.zip` containing one `<Package>/` folder with experiment.json, instructions and every Images/Sounds file; re-uploading that ZIP installs unchanged. Common Audio Files > Download saves the original file, including a name with spaces. Results > Download saves `<stem>.zip` containing the run's .csv, .meta.json and .experiment.json; Download Selected includes the same three files per selected run.
-- Common Audio Files Play/Pause: shows a triangle + "Play" or two bars + "Pause". Pause then Play resumes from the same point; playing another sound stops the first and resets its button; the button resets when the sound ends; leaving the view or deleting/uploading a sound stops playback. An undecodable file shows an error in the status line.
+- Common Resource Files: upload/list (WAV, MP3, PNG, JPG and MP4), duplicate 409, 64 MiB rejection, delete unused, block referenced with package list. Upload a package whose audio is common-only; accept it. Package-local shadowing permits deletion of the common file.
+- Settings downloads (FIXED41): Experiments > Download saves `<Package>.zip` containing one `<Package>/` folder with experiment.json, instructions and every Images/Sounds file; re-uploading that ZIP installs unchanged. Common Resource Files > Download saves the original file, including a name with spaces. Results > Download saves `<stem>.zip` containing the run's .csv, .meta.json and .experiment.json; Download Selected includes the same three files per selected run.
+- Common Resource Files Play/Pause (sounds only; images and videos show View, which opens a new tab): shows a triangle + "Play" or two bars + "Pause". Pause then Play resumes from the same point; playing another sound stops the first and resets its button; the button resets when the sound ends; leaving the view or deleting/uploading a sound stops playback. An undecodable file shows an error in the status line.
 - Remove a result CSV and confirm the result list hides it while SQLite metadata remains. Confirm the 5000 limit applies after missing-file filtering.
 - Build and Run local Web: shared audio plays and lists read only. Build desktop: already initialized data roots receive missing bundled sounds without overwriting existing sounds.
 
@@ -201,5 +201,62 @@ Before using the simulator for data collection, exercise the exact Unity build, 
 - Run it again: the code is different.
 - Repeat on Web: the code is in the server's `.meta.json` after the run finishes, and **Copy Code** works in the browser.
 - Exit the experiment early, or close the tab mid-run: no code is shown or saved.
-- External study whose final experiment has it set to `Yes`: the Study Complete popup shows the code above the Complete Study button, and Copy Code works before redirecting.
 - An invalid value (for example `"Maybe"`) is rejected by Validate All and by Web upload.
+
+## External-study completion code (FIXED43)
+
+- Settings > External Studies editor: **Fixed completion code** rejects an empty code and accepts `Ab12CD`. The field accepts only letters and numbers, and is disabled unless Fixed is selected. The list row shows `Code: Random`, `Code: <code>` or `No code`.
+- On a study that already has assignments, changing Completion Code saves without the "locked" error.
+- Two-experiment sequence where both experiments set `ShowCompletionCode` to `Yes`, study set to **Random**: no code appears after experiment 1. The Study Complete popup shows an `XXXXX-XXXXX` code, and Copy Code works before Complete Study redirects. The final run's `.meta.json` has `CompletionCode` and its CSV has exactly one `Completion_Code` row after `EXP_Ended`. Experiment 1's run has no code.
+- Reload the page or reopen the launch URL: the same code is shown with Copy Code.
+- In the browser's network tools, `/api/external/progress` responses before the final run finishes have an empty `completionCode`.
+- **Fixed** `AbC123`: the popup shows `AbC123` exactly. Change the Fixed code afterwards: a participant who already completed still sees `AbC123`.
+- **No completion code**: no code is shown, even though the experiments set `ShowCompletionCode` to `Yes`.
+- An operator (non-external) run of a package with `ShowCompletionCode` `Yes` still shows its own code.
+- Test URL: the code is shown and is stored only in the test assignment.
+- Repeat the Random and Fixed cases in **Web Local Test**. The code is also written to the browser console.
+- Upgrade an existing server: the API starts against the old `sonar.db`, and existing studies show **No completion code**.
+
+## FIXED44: links, Common Resources, consent form, debriefing
+
+**Markdown links**
+- An instructions line with `[SONAR site](https://example.org)` shows bold, colored link text. Clicking it opens a new browser tab in Web, including Web Local Test with popup blocking on. On desktop it opens the system browser. The page stays in place.
+- `[x](javascript:alert(1))` and `[x](Images/a.png)` render as plain text and do nothing.
+- Opening a link from the in-task overlay writes `Instructions_LinkOpened` with the URL in `Alert_Text`.
+- Dragging the scroll view across a link scrolls and does not open it.
+
+**External launch: autoplay and instructions**
+- External study with **Show Instructions** on and phase 1 `AutoShowInstructions` Yes: the instructions appear once (the task overlay), not twice.
+- With `AutoShowInstructions` off, the Instructions page is still shown before the task.
+- Instructions containing an unmuted `autoplay` video, launched from an external test URL with no consent form: a **Ready to Begin** prompt appears. After **Begin**, the video autoplays with sound at normal speed.
+- Reload mid-study: the prompt appears again.
+- Repeat with a consent form: **I Consent** replaces the prompt.
+
+**Common Resources**
+- Upgrade: an existing `Server/Deploy/Sounds` with files is copied into `Deploy/Resources` on API start. An existing desktop `Documents/SonarTask/Sounds` becomes `Resources`. Existing packages using `Sounds/name.wav` still play.
+- Upload a PNG and an MP4 in Settings > Common Resource Files. Reference them from `instructions.md` as `![x](Resources/name.png)` and `![v](Resources/name.mp4)`. Both display on Web, in Web Local Test (rebuild after adding them to the project `Resources/`), and on desktop.
+- A package file at the same path takes precedence.
+- Deleting a common image referenced from any package `.md` returns 409 naming the package. Deleting one referenced only by a Debriefing Message returns 409 naming the study.
+- **Validate All** warns about a Markdown image that is in neither the package nor `Resources/`.
+
+**Consent form**
+- New unsaved study: Upload PDF says to save first. After saving, upload a PDF. The row shows its name and size, and Consent Form becomes checked. Save.
+- Download returns the same file and name. Uploading a renamed `.txt` as `.pdf` is rejected.
+- Test URL in a private window:
+  - The consent overlay shows the PDF before anything else.
+  - **Download Consent Form** saves the original file.
+  - **I Consent** continues to the study.
+  - `sonar.db` has `consented_utc` on the test assignment, and every result `.meta.json` of that participant has `ConsentedUtc`.
+- Reload or reopen the link: consent is not asked again.
+- Calling `POST /api/results/runs` for a participant who has not consented returns 403.
+- **Remove**: the Consent Form box clears, and new participants are not asked.
+- Saving with Consent Form checked and no PDF is refused.
+- Repeat in Web Local Test. The form is stored in browser local storage; files over 3 MB are refused.
+
+**Debriefing message**
+- Edit: type Markdown with a heading, a list, a link and a `Resources/` image. **Preview** shows it with a sample code. Done, then Save. The list row shows `Debrief`.
+- **Upload .md** replaces the text with the file. **Download .md** saves `Debriefing.md` with the same text.
+- Text over 64 KB is refused.
+- Finish a sequence with Random code and `ShowResultsAtEnd` Yes. The end panel shows, in order, the debriefing, the results, and the code with **Copy Code**. Complete Study redirects.
+- Reopening the launch link shows the debriefing and code again.
+- With the Debriefing Message cleared, the standard Study Complete popup is unchanged.

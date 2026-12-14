@@ -8,6 +8,10 @@ services:
       ASPNETCORE_URLS: http://+:8080
     volumes:
       - ./Deploy/Experiments:/data/experiments
+      # Common Resource Files (shared sounds, images, videos). Was ./Deploy/Sounds before FIXED44.
+      - ./Deploy/Resources:/data/resources
+      # Legacy FIXED36-43 location, read once at startup to copy files missing from Resources.
+      # Remove this line after Deploy/Sounds has been moved or emptied.
       - ./Deploy/Sounds:/data/sounds
       - ./Deploy/Results:/data/results
       - ./Deploy/Config:/data/config

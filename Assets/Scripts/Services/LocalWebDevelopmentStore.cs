@@ -20,6 +20,8 @@ namespace SonarTask.Services
         public bool completed;
         public string assignedUtc = "";
         public string completedUtc = "";
+        public string completionCode = "";
+        public string consentedUtc = "";
     }
 
     // Development-only browser storage. Production external-study configuration and
@@ -65,6 +67,7 @@ namespace SonarTask.Services
             var rows = LoadStudies();
             rows.RemoveAll(x => string.Equals(x.id, id, StringComparison.Ordinal));
             SaveStudies(rows);
+            WebBrowserBridge.LocalFileRemove(ExternalStudyService.LocalConsentKey(id));
             error = null;
             return true;
         }
@@ -136,10 +139,31 @@ namespace SonarTask.Services
                 {
                     a.completed = true;
                     a.completedUtc = DateTime.UtcNow.ToString("O");
+                    a.completionCode = ExternalStudyService.NormalizeCompletionCodeMode(study.completionCodeMode) switch {
+                        "Random" => ResultRecorder.NewCompletionCode(),
+                        "Fixed" => study.completionCode ?? "",
+                        _ => ""
+                    };
+                    // Local development results stay in memory, so log the issued code for checking.
+                    if (!string.IsNullOrEmpty(a.completionCode)) Debug.Log("SONAR local external study completed. Completion code: " + a.completionCode);
                 }
                 SaveAssignments(assignments, testMode);
             }
             return BuildReply(study, a, testMode);
+        }
+
+        /// <summary>Stores the consent time on the local assignment (first consent wins) and returns it.</summary>
+        public static string RecordConsent(string studyId, string participantId, bool testMode)
+        {
+            var assignments = LoadAssignments(testMode);
+            var a = assignments.FirstOrDefault(x => x.externalStudyId == studyId && x.participantId == participantId);
+            if (a == null) return null;
+            if (string.IsNullOrEmpty(a.consentedUtc))
+            {
+                a.consentedUtc = DateTime.UtcNow.ToString("O");
+                SaveAssignments(assignments, testMode);
+            }
+            return a.consentedUtc;
         }
 
         public static List<ExternalStudyConfig> StudiesWithCounts()
@@ -250,10 +274,15 @@ namespace SonarTask.Services
                 sequenceCount = count,
                 experimentPackage = package,
                 completionUrl = testMode ? "" : study.completionUrl,
+                completionCode = completed ? a.completionCode ?? "" : "",
                 autoStart = study.autoStart,
                 showInstructions = study.showInstructions,
                 completed = completed,
-                testMode = testMode
+                testMode = testMode,
+                consentRequired = study.consentEnabled && !string.IsNullOrEmpty(study.consentFileName) && string.IsNullOrEmpty(a.consentedUtc) && !completed,
+                consentFileName = study.consentEnabled ? study.consentFileName ?? "" : "",
+                consentedUtc = a.consentedUtc ?? "",
+                debriefingMarkdown = study.debriefingMarkdown ?? ""
             };
         }
 
@@ -261,6 +290,10 @@ namespace SonarTask.Services
         {
             study.provider = ExternalStudyService.NormalizeProvider(study.provider);
             study.assignmentMode = ExternalStudyService.NormalizeAssignmentMode(study.assignmentMode);
+            study.completionCodeMode = ExternalStudyService.NormalizeCompletionCodeMode(study.completionCodeMode);
+            study.completionCode = study.completionCodeMode == "Fixed" ? (study.completionCode ?? "").Trim() : "";
+            study.consentFileName ??= "";
+            study.debriefingMarkdown = (study.debriefingMarkdown ?? "").Replace("\r\n", "\n");
             study.groups ??= new List<ExternalStudyGroup>();
             for (int i = 0; i < study.groups.Count; i++)
             {

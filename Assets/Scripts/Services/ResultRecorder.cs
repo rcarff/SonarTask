@@ -49,6 +49,8 @@ public sealed class RunMetadata {
     public int SequenceIndex;
     public int SequenceCount;
     public bool ExternalTestMode;
+    // UTC time the participant selected "I Consent" on the study's consent form; empty when no consent form.
+    public string ConsentedUtc = "";
 }
 
 public sealed class ResultRecorder : MonoBehaviour {
@@ -100,7 +102,8 @@ public sealed class ResultRecorder : MonoBehaviour {
             ExperimentSequence = new List<string>(AppState.ExternalExperimentSequence ?? new List<string>()),
             SequenceIndex = AppState.ExternalStudyActive ? AppState.ExternalSequenceIndex + 1 : 0,
             SequenceCount = AppState.ExternalStudyActive ? AppState.ExternalExperimentSequence.Count : 0,
-            ExternalTestMode = AppState.ExternalStudyActive && AppState.ExternalTestMode
+            ExternalTestMode = AppState.ExternalStudyActive && AppState.ExternalTestMode,
+            ConsentedUtc = AppState.ExternalStudyActive ? AppState.ExternalConsentedUtc ?? "" : ""
         };
         TryLsl(() => LslService.Ensure().Configure(AppState.ResolvedExperiment ?? ExperimentResolver.Resolve(definition), Metadata));
         var callback = done;

@@ -35,8 +35,9 @@ public sealed class SonarLocalWebBuildPostprocessor : IPostprocessBuildWithRepor
 
         CopyDir(src, dst);
         WriteManifest(dst);
-        var sounds=Path.Combine(output,"Sounds");if(Directory.Exists("Sounds"))CopyDir(Path.GetFullPath("Sounds"),sounds);Directory.CreateDirectory(sounds);
-        File.WriteAllText(Path.Combine(sounds,"index.json"),JsonConvert.SerializeObject(Directory.GetFiles(sounds).Where(SonarTask.Services.CommonSounds.IsAudio).Select(f=>new{name=Path.GetFileName(f),size=new FileInfo(f).Length}).OrderBy(x=>x.name),Formatting.Indented));
+        // Common Resources library (sounds, images, videos) served next to the page as Resources/<name>.
+        var shared=Path.Combine(output,"Resources");if(Directory.Exists("Resources"))CopyDir(Path.GetFullPath("Resources"),shared);Directory.CreateDirectory(shared);
+        File.WriteAllText(Path.Combine(shared,"index.json"),JsonConvert.SerializeObject(Directory.GetFiles(shared).Where(SonarTask.Services.CommonResources.IsAllowed).Select(f=>new{name=Path.GetFileName(f),size=new FileInfo(f).Length}).OrderBy(x=>x.name),Formatting.Indented));
         Debug.Log("SONAR local WebGL development mode prepared. Login password: " + SonarTask.Services.AppState.LocalWebDevPassword);
     }
 

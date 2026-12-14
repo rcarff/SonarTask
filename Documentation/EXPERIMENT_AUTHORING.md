@@ -15,7 +15,7 @@ Experiments/<Package>/
   Sounds/              package-local audio (convention)
 ```
 
-Referenced paths are relative to the package. Audio files can also fall back to the common Sounds library (see [Shared Sounds library](#shared-sounds-library)). Parent traversal (`../`), absolute paths and remote URLs are intentionally unsupported.
+Referenced paths are relative to the package. Audio files and instruction images/videos can also fall back to the shared Common Resources library (see [Common Resources library](#common-resources-library)). Parent traversal (`../`), absolute paths and remote URLs are intentionally unsupported.
 
 Edit packages under the top-level `Experiments/` folder. `Assets/StreamingAssets/SonarTaskSeed/` is a generated copy. On Web, upload a ZIP whose single top-level folder is the package (64 MiB limit). A package downloaded from Web Settings already has this layout.
 
@@ -318,11 +318,32 @@ All three switches can be set in ExperimentSettings and overridden per phase.
 
 When signal audio is enabled, selecting exactly one signal plays that signal's audio together with any background audio. If the aperture contains multiple signals, `BTHOverlapAudio = Yes` plays all selected signal clips simultaneously; `No` suppresses signal audio for that overlapping selection. Background audio is independent and continues playing in either case.
 
-### Shared Sounds library
+### Common Resources library
 
-Audio references (`AudioFile` and `BackgroundAudio`) first load the package-relative file. When absent, a flat `name.wav` or `Sounds/name.wav` falls back to the common Sounds library; the `Sounds/` prefix is case-insensitive. Nested paths, `..`, separators and invalid filename characters are rejected for common lookup. Only `.wav` and `.mp3` are shared. Images and instructions remain package-relative.
+The Common Resources library is one flat folder of shared files that any package can use: sounds (`.wav`, `.mp3`), images (`.png`, `.jpg`, `.jpeg`) and videos (`.mp4`, `.m4v`, `.webm`, `.mov`). Before FIXED44 it was called the Sounds library and held audio only.
 
-The common directory is `<project>/Sounds` in Editor/local Web development, `DataRoot/Sounds` in desktop players and `/data/sounds` on the server (`Server/Deploy/Sounds` on the host). Desktop builds seed missing common files even for initialized installs. Local Web builds copy sounds and generate a read-only manifest. Web Settings > Common Audio Files lists names and sizes, previews (Play/Pause) and downloads files, uploads files up to 64 MiB, and deletes unused files. Duplicate names return 409. Deletion of a referenced common file returns 409 listing referencing packages; package-local files shadow the common file.
+- Audio references (`AudioFile`, `BackgroundAudio`) and Markdown image/video lines (`![alt](path)`) first load the package-relative file.
+- When that file is missing, the name falls back to Common Resources. Write it as `Resources/name.png`, as a bare `name.png`, or with the legacy `Sounds/` prefix, which still works for existing packages. Prefixes are case-insensitive.
+- Nested paths, `..`, separators and invalid filename characters are rejected for common lookup.
+- A package file with the same relative path always wins over the common file.
+- Instructions Markdown files themselves stay package-relative.
+- An External Study Debriefing Message has no package, so its images and videos come from Common Resources only.
+
+The folder is:
+
+| Environment | Location |
+|---|---|
+| Editor and local Web development | `<project>/Resources` (outside `Assets/`) |
+| Desktop players | `DataRoot/Resources`. A pre-FIXED44 `DataRoot/Sounds` folder is moved or merged into it automatically. |
+| Server | `/data/resources`, which is `Server/Deploy/Resources` on the host |
+
+Desktop builds seed missing common files from `StreamingAssets/SonarTaskSeed/CommonResources` even for initialized installs. Local Web builds copy the folder and generate a read-only manifest.
+
+Web **Settings > Common Resource Files**:
+
+- Lists names and sizes. Sounds have Play/Pause, and images and videos have View (opens in a new tab).
+- **Download** returns the original file. **Upload File** accepts files up to 64 MiB. A duplicate name returns 409.
+- Unused files can be deleted. Deleting a file that is still referenced returns 409 and lists what uses it: experiment.json audio fields, any package `.md` file, or an External Study Debriefing Message.
 
 ## HideLofarSignalsIfNoSelectedBTH
 
@@ -363,7 +384,7 @@ When the experiment has more than one phase, the popup first lists a `Phase Resu
 
 Codes are 10 random characters from an alphabet without look-alike characters (no `0`/`O`, `1`/`I`/`L` or `U`), drawn from a cryptographic random generator for every run. They are not derived from the seed, so they differ even between identical runs, and the chance of two runs sharing a code is negligible (about 1 in 590 trillion per pair).
 
-In an external-study sequence, each experiment with `ShowCompletionCode` = `Yes` saves its own code, but only the final experiment's popup is shown, so set it on the last experiment in the sequence for the participant to see it.
+`ShowCompletionCode` is ignored when the experiment is launched from a Web External Study. There, the study's own **Completion Code** setting (None, Random or Fixed) decides whether a code is shown when the whole sequence finishes. See `Documentation/WEB_EXTERNAL_STUDIES.md`.
 
 ## Optional LSL settings (FIXED37)
 
@@ -392,10 +413,11 @@ Instructions files use a small Markdown subset. Native and Web builds render it 
 | `> text` | Quote: lighter text beside a gray bar. Consecutive `>` lines form one block; a bare `>` line adds a small gap inside it. |
 | `---` | Horizontal rule. |
 | `**bold**`, `*italic*`, `` `code` `` | Inline emphasis, usable within any text line. |
+| `[text](https://example.org)` | Link, usable within any text line. Shown bold and colored; clicking opens the URL in a new browser tab (system browser on desktop). Only `http`, `https` and `mailto` links are active; other targets are shown as plain text. |
 | blank line | Paragraph break; also ends a list. |
 | `![alt](path){attrs}` on its own line | Image or video (below). |
 
-Other Markdown, such as links, tables and HTML, is not interpreted and appears as plain text. Long instructions scroll.
+Other Markdown, such as tables, bare URLs and HTML, is not interpreted and appears as plain text. Long instructions scroll. When a link is opened from the in-task instructions overlay, an `Instructions_LinkOpened` event is recorded (see [RESULT_FORMAT.md](RESULT_FORMAT.md)).
 
 ### Images and videos in instructions
 
@@ -406,7 +428,10 @@ Images and videos use the Markdown image line, on a line by itself, with an opti
 ![Layout](Images/layout.png){width=50% align=right}
 ![Intro demo](Videos/intro.mp4){width=640 align=center}
 ![Looping clip](Videos/contact.mp4){width=480 height=270 align=center autoplay loop muted nocontrols}
+![Shared diagram](Resources/sonar-overview.png){width=60% align=center}
 ```
+
+`Resources/...` paths load from the Common Resources library when the package has no file at that path.
 
 | Attribute | Applies to | Meaning |
 |---|---|---|
@@ -423,8 +448,8 @@ Without attributes, images keep their previous behavior: full width with the ori
 Video guidance:
 
 - Use **H.264 video and AAC audio in `.mp4`**. It is the only combination that plays on Windows, macOS and every supported browser. `.webm` (VP8/VP9) does not play in Safari, and `.mov` support depends on the platform.
-- Browsers usually block autoplay *with sound* until the participant has interacted with the page. For reliable autoplay on Web, add `muted`. If autoplay is blocked, the video waits with its Play control showing.
-- Keep the package ZIP under the 64 MiB upload limit. Prefer short, compressed clips (for example 720p at about 1–2 Mbit/s). Put videos in a `Videos/` folder by convention; paths must be package-relative.
+- Browsers usually block autoplay *with sound* until the participant has interacted with the page. Operator launches always include clicks. External-study launches show a **Ready to Begin** prompt, or the consent form's **I Consent** button, before any instructions, so autoplay with sound works there too. If autoplay is still blocked, the video waits with its Play control showing. The first Play then starts from the beginning at normal speed.
+- Keep the package ZIP under the 64 MiB upload limit. Prefer short, compressed clips (for example 720p at about 1–2 Mbit/s). Put videos in a `Videos/` folder by convention. Paths are package-relative, with the Common Resources fallback described above. Large shared videos can go in Common Resources instead of every package.
 - Playback happens only while the instructions are visible. Closing the instructions stops the video. Video playback is not part of the deterministic simulation.
 - When videos play in the in-task instructions overlay, `Video_Played`, `Video_Paused`, `Video_Seeked` and `Video_Ended` events are recorded. See [RESULT_FORMAT.md](RESULT_FORMAT.md).
 
@@ -441,5 +466,5 @@ Validation (Editor menu, Web upload and package load) rejects a package when:
 - A phase has no `Signals`, or an instance references an unknown signal type, has negative `AppearSec`, bearing outside 0..360, duration ≤ 0 or `AudioVolume` outside 0..1.
 - A `Width` is ≤ 0, or an `Alpha`, `LoFarJitterFactor` or `LoFarBackgroundNoise` is outside 0..1.
 - A phase alert has negative `AppearSec`, appears after the computed phase end, or has a bearing outside 0..360.
-- A referenced instructions or audio file (`InstructionsFile`, `AudioFile`, `BackgroundAudio`) is missing or uses a disallowed path. Images and videos referenced inside instructions are not checked at upload, so open the instructions once to confirm they display.
+- A referenced instructions or audio file (`InstructionsFile`, `AudioFile`, `BackgroundAudio`) is missing or uses a disallowed path. Images and videos referenced inside instructions are not checked at upload. **SONAR → Validate All Experiment Packages** logs a warning for any that are in neither the package nor the project `Resources/` folder. Open the instructions once to confirm they display.
 - `LslWaterfallBins` is not 256, 512 or 1024.

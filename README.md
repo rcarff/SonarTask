@@ -176,7 +176,7 @@ Experiments/MyExperiment/
 
 Instruction files use a deliberately small Markdown subset: headings, paragraphs, bold/italic, numbered/bulleted lists, block quotes, horizontal rules, and local images and videos. Images and videos accept an optional size/placement block, such as `![Demo](Videos/demo.mp4){width=640 align=center autoplay muted}`. See [Documentation/EXPERIMENT_AUTHORING.md](Documentation/EXPERIMENT_AUTHORING.md#images-and-videos-in-instructions). Use H.264/AAC `.mp4` for videos. The same renderer is used on native and Web builds, avoiding an embedded native browser dependency.
 
-Asset references are package-relative. Audio also falls back to the shared Sounds library when the package file is missing. Path traversal and absolute/external paths are rejected by the server.
+Asset references are package-relative. Audio and instruction images/videos also fall back to the shared Common Resources library when the package file is missing. Path traversal and absolute/external paths are rejected by the server.
 
 Phase duration is computed rather than authored explicitly:
 
@@ -348,7 +348,7 @@ The Startup screen includes **Settings**. Entering Settings prompts for the oper
 
 - **Experiments** uploads/deletes experiment ZIP packages and reports storage writeability.
 - **Results** searches result filenames and downloads individual, selected, or filtered result sets.
-- **External Studies** maps Prolific, CloudResearch Connect, SONA, or generic recruitment-study IDs to SONAR assignments. It supports Fixed, Random, Balanced Random, and Counterbalanced assignment modes and displays assignment/completion counts by group.
+- **External Studies** maps Prolific, CloudResearch Connect, SONA, or generic recruitment-study IDs to SONAR assignments. It supports Fixed, Random, Balanced Random, and Counterbalanced assignment modes and displays assignment/completion counts by group. Each study can show a completion code (random per participant, or a fixed operator-entered code) when the whole sequence finishes. Experiments' own `ShowCompletionCode` is ignored for external-study launches.
 - **Account** changes the shared operator password.
 
 The API maintains `Deploy/Config/sonar.db` as the lightweight run index and, for Web recruitment integrations, as the authoritative external-study mapping/participant-assignment store. The authoritative experiment result data remains in `Deploy/Results` as portable CSV/JSON files. External-study mappings and persistent assignments survive container recreation because `Deploy/Config` is bind-mounted.
@@ -446,7 +446,7 @@ The archive does not include Unity's generated `Library/`, `Temp/`, `Logs/`, IDE
 
 `ExperimentSettings.ShowResultsAtEnd` controls whether the mandatory completion popup also displays Correct, Partial, Incorrect percentages/counts, Responses, and Signals. `Responses` is the number of completed classification responses; `Signals` is the total number of actual signals presented in the BTH. The default is `No`. For multi-phase experiments the popup also lists each phase's tally as it was displayed at the end of that phase, followed by the overall totals.
 
-`ExperimentSettings.ShowCompletionCode` (default `No`) shows a unique completion code (for example `K7QMX-3PRDA`) with a **Copy Code** button in the end popup when the final phase completes naturally. The code is saved in the run's `.meta.json` (`CompletionCode`) and as a `Completion_Code` CSV event, so it can be matched to a participant's submission.
+`ExperimentSettings.ShowCompletionCode` (default `No`) shows a unique completion code (for example `K7QMX-3PRDA`) with a **Copy Code** button in the end popup when the final phase completes naturally. The code is saved in the run's `.meta.json` (`CompletionCode`) and as a `Completion_Code` CSV event, so it can be matched to a participant's submission. Web External Studies ignore this setting and use the study's own **Completion Code** setting instead (see `Documentation/WEB_EXTERNAL_STUDIES.md`).
 
 `ResetScoreWhenPhaseStarts` (experiment setting, overridable per phase, default `Yes`) resets the feedback-section tally to 0 when a phase starts. Set it to `No` to carry the tally over from the previous phase. It affects only the on-screen tally, not the recorded results.
 
@@ -571,7 +571,7 @@ Unity **Build and Run** can test the browser/WebGL renderer without deploying Do
 - Experiment audio, instructions, BTH, LOFAR, training, and classifications run from those bundled local assets.
 - The password-protected Settings area is available. Re-authenticate with the same local development password.
 - **Experiments** lists the packages copied into the local build, but upload, download and delete are disabled.
-- **Common Audio Files** lists the bundled shared sounds. Play/Pause preview and Download work; upload/delete are disabled.
+- **Common Resource Files** lists the bundled shared sounds, images and videos. Play/Pause preview, View and Download work; upload/delete are disabled.
 - **Results** is visible for layout testing, but production result browsing/download is disabled because there is no API server.
 - **External Studies** is fully editable using browser-local development storage. Local assignments persist for that browser origin until site data is cleared.
 - **Account** is visible, but the fixed local password cannot be changed.
@@ -638,8 +638,19 @@ All three switches can be set in ExperimentSettings and overridden per phase. Ye
 
 Enable `ExperimentSettings.LslEnabled` or select the `LslDemo` package to publish result markers, continuous state and live BTH/LOFAR intensity streams. Desktop builds use liblsl; web builds connect to a local Python bridge. Per-machine overrides use `SONAR_LSL` / `lsl.json` on desktop and `?lsl=on|off` in the browser. External controllers can start, pause, resume, annotate and show recorded alerts. CSV columns remain unchanged. See [the stream contract](Documentation/LSL.md), [bridge setup and examples](Tools/LslBridge/README.md), and [validation checklist](Documentation/TEST_PLAN.md). The included macOS 1.16.2 library is Intel; the bridge folder provides a universal-build script for Apple Silicon deployment.
 
-## Shared Sounds library
+## Common Resources library
 
-Audio references (`AudioFile` and `BackgroundAudio`) first load the package-relative file. When absent, a flat `name.wav` or `Sounds/name.wav` falls back to the common Sounds library; the `Sounds/` prefix is case-insensitive. Nested paths, `..`, separators and invalid filename characters are rejected for common lookup. Only `.wav` and `.mp3` are shared. Images and instructions remain package-relative.
+The Common Resources library (called the Sounds library before FIXED44) is a flat folder of shared sounds (`.wav`, `.mp3`), images (`.png`, `.jpg`) and videos (`.mp4`, `.m4v`, `.webm`, `.mov`).
 
-The common directory is `<project>/Sounds` in Editor/local Web development, `DataRoot/Sounds` in desktop players and `/data/sounds` on the server (`Server/Deploy/Sounds` on the host). Desktop builds seed missing common files even for initialized installs. Local Web builds copy sounds and generate a read-only manifest. Web Settings > Common Audio Files lists names and sizes, uploads files up to 64 MiB, and deletes unused files. Duplicate names return 409. Deletion of a referenced common file returns 409 listing referencing packages; package-local files shadow the common file.
+- **Lookup:** audio references and instruction Markdown images/videos first load the package-relative file. When it is missing, `Resources/name`, a bare `name`, or the legacy `Sounds/name` falls back to the common folder. External Study Debriefing Messages use only Common Resources.
+- **Rejected names:** nested paths, `..`, separators and invalid filename characters are rejected for common lookup.
+- **Location:**
+  - Editor and local Web development: `<project>/Resources`.
+  - Desktop players: `DataRoot/Resources`. An old `DataRoot/Sounds` is moved or merged automatically.
+  - Server: `/data/resources`, which is `Server/Deploy/Resources` on the host. On startup the API copies any files from the legacy `/data/sounds` mount that are missing.
+- **Settings > Common Resource Files:** lists names and sizes, previews sounds, opens images and videos in a new tab, downloads files, uploads files up to 64 MiB (**Upload File**) and deletes unused files.
+  - A duplicate name returns 409.
+  - Deleting a file that is still referenced returns 409 and lists what uses it: package experiment.json audio, package Markdown, or External Study Debriefing Messages.
+  - A package-local file with the same path shadows the common file.
+
+See [EXPERIMENT_AUTHORING.md](Documentation/EXPERIMENT_AUTHORING.md#common-resources-library).

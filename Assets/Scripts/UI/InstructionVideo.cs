@@ -33,7 +33,7 @@ namespace SonarTask.UI
         Text status, buttonLabel, timeLabel;
         GameObject playIcon, pauseIcon;
         SeekSlider seek;
-        bool prepared, wantPlay, wasPlaying, failed;
+        bool prepared, wantPlay, wasPlaying, failed, autoplayTried, everPlayed;
 
         public void Init(string url, string assetPath, string altText, MediaAttrs a, MediaFit f)
         {
@@ -45,7 +45,9 @@ namespace SonarTask.UI
             player = gameObject.AddComponent<VideoPlayer>();
             player.playOnAwake = false;
             player.waitForFirstFrame = true;
-            player.skipOnDrop = true;
+            // WebGL: never frame-skip to "catch up". A browser-blocked autoplay otherwise left the clock running
+            // and the first real play raced forward for a few seconds.
+            player.skipOnDrop = Application.platform != RuntimePlatform.WebGLPlayer;
             player.isLooping = a.Loop;
             player.source = VideoSource.Url;
             player.url = url;
@@ -205,7 +207,7 @@ namespace SonarTask.UI
             frameAspect.aspectRatio = aspect;
             fit.SetAspect(aspect);
             status.gameObject.SetActive(false);
-            if (wantPlay) Play();
+            if (wantPlay) { autoplayTried = true; Play(); }
             UpdateTime();
         }
 
@@ -233,7 +235,17 @@ namespace SonarTask.UI
                 Raise("Video_Paused", player.time);
                 SetPlayingVisual(false);
             }
-            else Play();
+            else
+            {
+                // First real play after an autoplay that never started (browser autoplay policy): restart from a
+                // clean clock so playback begins at normal speed from the beginning.
+                if (autoplayTried && !everPlayed)
+                {
+                    player.Pause();
+                    if (player.canSetTime) player.time = 0;
+                }
+                Play();
+            }
         }
 
         void Play()
@@ -260,7 +272,7 @@ namespace SonarTask.UI
             if (playing != wasPlaying)
             {
                 // Logged on the actual transition so a browser-blocked autoplay never records Played.
-                if (playing) Raise("Video_Played", player.time);
+                if (playing) { everPlayed = true; Raise("Video_Played", player.time); }
                 wasPlaying = playing;
                 SetPlayingVisual(playing);
             }

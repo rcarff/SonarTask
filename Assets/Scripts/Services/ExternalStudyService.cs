@@ -32,9 +32,19 @@ namespace SonarTask.Services
         public string providerStudyId = "";
         public string assignmentMode = "Fixed";
         public string completionUrl = "";
+        // "None", "Random" (a new code per participant) or "Fixed" (completionCode for everyone).
+        public string completionCodeMode = "None";
+        public string completionCode = "";
         public bool autoStart = true;
         public bool showInstructions = true;
         public bool enabled = true;
+        // Optional consent form (PDF). The file is stored separately: server Config/consent/<id>.pdf,
+        // or browser localStorage in local web development. consentFileName is "" when none is uploaded.
+        public bool consentEnabled;
+        public string consentFileName = "";
+        public long consentFileSize;
+        // Optional Markdown shown at the end of the study instead of the standard completion message.
+        public string debriefingMarkdown = "";
         public List<ExternalStudyGroup> groups = new();
         public int assignedCount;
         public int completedCount;
@@ -60,10 +70,17 @@ namespace SonarTask.Services
         public int sequenceCount;
         public string experimentPackage = "";
         public string completionUrl = "";
+        // Study completion code; the server sends it only once the sequence is complete.
+        public string completionCode = "";
         public bool autoStart = true;
         public bool showInstructions = true;
         public bool completed;
         public bool testMode;
+        // True when the study requires consent and this participant has not yet consented.
+        public bool consentRequired;
+        public string consentFileName = "";
+        public string consentedUtc = "";
+        public string debriefingMarkdown = "";
     }
 
     public static class ExternalStudyService
@@ -239,6 +256,10 @@ namespace SonarTask.Services
             AppState.ExternalAutoStart = reply.autoStart;
             AppState.ExternalShowInstructions = reply.showInstructions;
             AppState.ExternalTestMode = reply.testMode;
+            AppState.ExternalConsentRequired = reply.consentRequired;
+            AppState.ExternalConsentFileName = reply.consentFileName ?? "";
+            AppState.ExternalConsentedUtc = reply.consentedUtc ?? "";
+            AppState.ExternalDebriefingMarkdown = reply.debriefingMarkdown ?? "";
             AppState.SubjectId = reply.participantId ?? "";
             AppState.Location = "Web";
             AppState.OperatorId = ProviderDisplay(reply.provider);
@@ -266,8 +287,51 @@ namespace SonarTask.Services
         {
             if (!AppState.ExternalStudyActive) { manager.Selection(); return; }
             if (!AppState.ExternalAutoStart) manager.Selection();
-            else if (AppState.ExternalShowInstructions) manager.Instructions();
+            else if (AppState.ExternalShowInstructions && !FirstPhaseAutoShowsInstructions()) manager.Instructions();
             else manager.Task();
+        }
+
+        // When phase 1 already opens its instructions automatically in the task screen, the external
+        // "Show Instructions" scene would show the same file a second time, so it is skipped.
+        static bool FirstPhaseAutoShowsInstructions()
+        {
+            var phases = AppState.ResolvedExperiment?.Phases;
+            return phases != null && phases.Count > 0 && phases[0].AutoShowInstructions && !string.IsNullOrWhiteSpace(phases[0].InstructionsFile);
+        }
+
+        public const string LocalConsentKeyPrefix = "sonar.localWeb.consent.";
+        public static string LocalConsentKey(string studyId) => LocalConsentKeyPrefix + (studyId ?? "");
+
+        /// <summary>Records the participant's consent (server: assignment row; local dev: browser store).</summary>
+        public static IEnumerator RecordConsent(Action<bool, string> done)
+        {
+            if (AppState.IsLocalWebDevelopment)
+            {
+                var utc = LocalWebDevelopmentStore.RecordConsent(AppState.ExternalStudyId, AppState.ExternalParticipantId, AppState.ExternalTestMode);
+                AppState.ExternalConsentRequired = false;
+                AppState.ExternalConsentedUtc = utc ?? DateTime.UtcNow.ToString("O");
+                done(true, null);
+                yield break;
+            }
+            using var request = new UnityWebRequest("/api/external/consent", "POST") {
+                uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes("{}")),
+                downloadHandler = new DownloadHandlerBuffer()
+            };
+            request.SetRequestHeader("Content-Type", "application/json");
+            yield return request.SendWebRequest();
+            if (request.result != UnityWebRequest.Result.Success)
+            {
+                done(false, FriendlyError(request.downloadHandler.text, request.error));
+                yield break;
+            }
+            try
+            {
+                var map = JsonConvert.DeserializeObject<Dictionary<string, object>>(request.downloadHandler.text);
+                AppState.ExternalConsentedUtc = map != null && map.TryGetValue("consentedUtc", out var v) && v != null ? v.ToString() : DateTime.UtcNow.ToString("O");
+            }
+            catch { AppState.ExternalConsentedUtc = DateTime.UtcNow.ToString("O"); }
+            AppState.ExternalConsentRequired = false;
+            done(true, null);
         }
 
         public static IEnumerator RefreshProgress(Action<ExternalLaunchReply> done)
@@ -298,7 +362,8 @@ namespace SonarTask.Services
                         completionUrl = AppState.ExternalCompletionUrl,
                         autoStart = AppState.ExternalAutoStart,
                         showInstructions = AppState.ExternalShowInstructions,
-                        testMode = AppState.ExternalTestMode
+                        testMode = AppState.ExternalTestMode,
+                        debriefingMarkdown = AppState.ExternalDebriefingMarkdown
                     });
                 }
                 else done(LocalWebDevelopmentStore.Progress(AppState.ExternalStudyId, AppState.ExternalParticipantId, AppState.ExternalTestMode));
@@ -343,6 +408,16 @@ namespace SonarTask.Services
             "sona systems" => "sona",
             var x => x
         };
+
+        public static string NormalizeCompletionCodeMode(string mode) => (mode ?? "").Trim().ToLowerInvariant() switch {
+            "random" => "Random",
+            "fixed" => "Fixed",
+            _ => "None"
+        };
+
+        // Operator-entered fixed codes: letters and numbers only, case kept, 1-32 characters (matches the server).
+        public static bool IsValidFixedCompletionCode(string code) =>
+            !string.IsNullOrEmpty(code) && code.Length <= 32 && code.All(ch => (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9'));
 
         public static string NormalizeAssignmentMode(string mode) => (mode ?? "").Trim().ToLowerInvariant() switch {
             "random" => "Random",

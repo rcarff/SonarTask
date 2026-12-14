@@ -31,7 +31,7 @@ public sealed class AudioService : MonoBehaviour {
 
     IEnumerator Load(string package,string path,Action<AudioClip> done) {
         var repo=RepositoryFactory.Experiments;var urls=new List<string>{repo.AssetUrl(package,path)};
-        try{urls.Add(repo.CommonSoundUrl(CommonSounds.Normalize(path)));}catch(ArgumentException){}
+        try{urls.Add(repo.CommonResourceUrl(CommonResources.Normalize(path)));}catch(ArgumentException){}
         foreach(var url in urls){if(!AppState.IsWeb && Uri.TryCreate(url,UriKind.Absolute,out var uri) && uri.IsFile && !System.IO.File.Exists(uri.LocalPath))continue;AudioClip clip=null;yield return LoadUrl(url,c=>clip=c);if(clip){done(clip);yield break;}}
         done(null);
     }

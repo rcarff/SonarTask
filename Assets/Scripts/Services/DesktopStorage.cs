@@ -37,7 +37,9 @@ namespace SonarTask.Services
         }
 
         public static string ExperimentsPath => Path.Combine(DataRoot, "Experiments");
-        public static string SoundsPath => Path.Combine(DataRoot, "Sounds");
+        /// <summary>Shared Common Resources library (sounds, images, videos). Was "Sounds" before FIXED44.</summary>
+        public static string ResourcesPath => Path.Combine(DataRoot, "Resources");
+        static string LegacySoundsPath => Path.Combine(DataRoot, "Sounds");
         public static string ResultsPath => Path.Combine(DataRoot, "Results");
         public static string LogsPath => Path.Combine(DataRoot, "Logs");
         public static string InitializationError => initializationError;
@@ -66,7 +68,8 @@ namespace SonarTask.Services
             {
 #if UNITY_EDITOR
                 // Editor Play Mode remains completely isolated from Documents.
-                Directory.CreateDirectory(SoundsPath);
+                MigrateLegacySounds();
+                Directory.CreateDirectory(ResourcesPath);
                 Directory.CreateDirectory(ExperimentsPath);
                 Directory.CreateDirectory(ResultsPath);
                 return;
@@ -77,12 +80,13 @@ namespace SonarTask.Services
 
                 var rootExisted = Directory.Exists(DataRoot);
                 Directory.CreateDirectory(DataRoot);
-                Directory.CreateDirectory(SoundsPath);
+                MigrateLegacySounds();
+                Directory.CreateDirectory(ResourcesPath);
                 Directory.CreateDirectory(ExperimentsPath);
                 Directory.CreateDirectory(ResultsPath);
                 Directory.CreateDirectory(LogsPath);
 
-                CopyDirectoryIfPresent(Path.Combine(Application.streamingAssetsPath,"SonarTaskSeed","Sounds"),SoundsPath,false);
+                CopyDirectoryIfPresent(Path.Combine(Application.streamingAssetsPath,"SonarTaskSeed","CommonResources"),ResourcesPath,false);
                 var marker = Path.Combine(DataRoot, MarkerName);
                 if (File.Exists(marker)) return;
 
@@ -118,7 +122,7 @@ namespace SonarTask.Services
             try
             {
                 Directory.CreateDirectory(DataRoot);
-                Directory.CreateDirectory(SoundsPath);
+                Directory.CreateDirectory(ResourcesPath);
                 Directory.CreateDirectory(ExperimentsPath);
                 Directory.CreateDirectory(ResultsPath);
                 Directory.CreateDirectory(LogsPath);
@@ -159,6 +163,25 @@ namespace SonarTask.Services
             }
             catch { return false; }
 #endif
+        }
+
+        /// <summary>
+        /// FIXED44 renamed the shared "Sounds" library to "Resources". Move the old folder when the new one
+        /// does not exist yet; otherwise copy across only files missing from Resources and leave Sounds in place.
+        /// </summary>
+        static void MigrateLegacySounds()
+        {
+            try
+            {
+                if (!Directory.Exists(LegacySoundsPath) || PathsEqual(LegacySoundsPath, ResourcesPath)) return;
+                if (!Directory.Exists(ResourcesPath)) { Directory.Move(LegacySoundsPath, ResourcesPath); return; }
+                foreach (var file in Directory.GetFiles(LegacySoundsPath))
+                {
+                    var target = Path.Combine(ResourcesPath, Path.GetFileName(file));
+                    if (!File.Exists(target)) File.Copy(file, target, false);
+                }
+            }
+            catch (Exception e) { Debug.LogWarning("SONAR could not migrate the legacy Sounds folder to Resources: " + e.Message); }
         }
 
         static void SeedBundledExperiments()

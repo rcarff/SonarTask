@@ -451,7 +451,9 @@ public sealed class SonarTaskScreen : SonarScreen {
             exit.interactable = false;
             RefreshPhaseControls();
             // Only natural completion of the final phase reaches here, so aborted runs never get a code.
-            if (AppState.ResolvedExperiment.ShowCompletionCode == YesNo.Yes && string.IsNullOrEmpty(completionCode)) {
+            // External studies ignore the experiment's ShowCompletionCode: the server issues the study's code
+            // after the final run is saved (see ShowExternalStudyEnded).
+            if (!AppState.ExternalStudyActive && AppState.ResolvedExperiment.ShowCompletionCode == YesNo.Yes && string.IsNullOrEmpty(completionCode)) {
                 completionCode = ResultRecorder.NewCompletionCode();
                 var code = ResultEvent.Create(rt, "Completion_Code");
                 code.Alert_Text = completionCode;
@@ -500,7 +502,8 @@ public sealed class SonarTaskScreen : SonarScreen {
             instructionsOpen=false; openOverlay=null; recorder.Record(ResultEvent.Create(rt,"Instructions_Closed")); startPause.interactable=rt.State!=RunState.Ended; RefreshPhaseControls();
             // Closing during an AutoStart countdown starts the phase immediately (the countdown is a maximum wait).
             if((automatic || countdownLeft>=0) && phase.AutoStart==YesNo.Yes && (rt.State==RunState.Ready || rt.State==RunState.Paused))StartPause();
-        },(type,path,position)=>{ var e=ResultEvent.Create(rt,type); e.Alert_Type=path; e.Alert_Text=position.ToString("F3",System.Globalization.CultureInfo.InvariantCulture); recorder.Record(e); });
+        },(type,path,position)=>{ var e=ResultEvent.Create(rt,type); e.Alert_Type=path; e.Alert_Text=position.ToString("F3",System.Globalization.CultureInfo.InvariantCulture); recorder.Record(e); },
+        url=>{ var e=ResultEvent.Create(rt,"Instructions_LinkOpened"); e.Alert_Text=url; recorder.Record(e); });
         if(countdownLeft>=0 && countdownBanner) countdownBanner.SetAsLastSibling();
     }
 
@@ -1020,6 +1023,15 @@ public sealed class SonarTaskScreen : SonarScreen {
         if (endPopupShown) return;
         endPopupShown = true;
 
+        completionCode = progress.completionCode ?? "";
+        if (!string.IsNullOrWhiteSpace(AppState.ExternalDebriefingMarkdown)) {
+            // Operator debriefing replaces the standard message; results and then the code follow it.
+            string results = AppState.ResolvedExperiment.ShowResultsAtEnd == YesNo.Yes ? ResultsMarkdown(ResultsText(false)) : "";
+            CompletionOverlay.Show(Manager.Root, "Study Complete",
+                CompletionOverlay.BuildMarkdown(AppState.ExternalDebriefingMarkdown, results, completionCode, !string.IsNullOrWhiteSpace(progress.completionUrl)),
+                completionCode, progress.completionUrl);
+            return;
+        }
         string message = "The assigned study sequence is complete.";
         message += CompletionCodeText();
         if (AppState.ResolvedExperiment.ShowResultsAtEnd == YesNo.Yes) message += ResultsText(false);
@@ -1058,6 +1070,17 @@ public sealed class SonarTaskScreen : SonarScreen {
         endPopupShown = false;
         reshow();
     };
+
+    // ResultsText is plain text with "Phase Results" / "Overall Results" / "Results" header lines.
+    static string ResultsMarkdown(string text) {
+        var sb = new System.Text.StringBuilder();
+        foreach (var line in (text ?? "").Trim().Split('\n')) {
+            if (line.Length == 0) { sb.Append('\n'); continue; }
+            bool header = line == "Results" || line == "Phase Results" || line == "Overall Results";
+            sb.Append(header ? "### " + line : line).Append('\n');
+        }
+        return sb.ToString();
+    }
 
     static float Percent(int value, int total) => total <= 0 ? 0f : value * 100f / total;
 

@@ -35,6 +35,8 @@ Repeated `Signal_ID` values are valid. Each `Signal_Start`/`Signal_End` row repr
 
 External-study metadata JSON now includes `ExternalTestMode`. It is `true` only for runs launched with a valid server-generated External Study test token (or the local WebGL development test mode). Test runs are stored as normal CSV/meta/experiment snapshots so they can be inspected, but they use separate assignment counters and do not affect production Random/Balanced Random/Counterbalanced allocation. Settings > External Studies > Clear Test Data removes the test assignment records and associated test result-file families.
 
+FIXED44 adds `ConsentedUtc` to `.meta.json`: the UTC time (ISO 8601) the external participant selected **I Consent** on the study's consent form. It is the same for every run of that participant. On Web it is taken from the server-side assignment, not from the browser. It is empty when the study has no consent form, and for operator-launched and desktop runs.
+
 ## Instruction viewing events (FIXED36)
 
 `Instructions_Opened` and `Instructions_Closed` record in-experiment instruction overlay viewing, including automatic phase instruction prompts. They use the current phase and runtime clocks. No CSV columns were added; the header is unchanged. Viewing instructions before the task scene through the external-study Instructions scene does not create these run events.
@@ -54,6 +56,8 @@ The CSV header is unchanged. Videos played in the in-experiment instruction over
 
 `Alert_Type` holds the package-relative video path, and `Alert_Text` holds the playback position in seconds (invariant culture, three decimals). The phase and clock columns use the current runtime clocks, as `Instructions_Opened` does. Closing the overlay while a video plays is captured by `Instructions_Closed`, and no separate video event is written. The pre-task Instructions scene has no run, so it records no video events. Like all CSV events, these rows are mirrored to the LSL marker stream.
 
+`Instructions_LinkOpened` is written when the participant opens a Markdown link in the in-task instructions overlay. `Alert_Text` holds the URL, and the clock columns use the current runtime clocks. Links opened from the pre-task Instructions scene are not recorded. No CSV columns were added; the header is unchanged.
+
 ## Completion code (FIXED42)
 
 When the experiment sets `ShowCompletionCode` = `Yes` and the final phase completes naturally, the run gets a unique completion code in the form `XXXXX-XXXXX` (10 characters from `ABCDEFGHJKMNPQRSTVWXYZ23456789`). It is saved in two places:
@@ -62,6 +66,15 @@ When the experiment sets `ShowCompletionCode` = `Yes` and the final phase comple
 - CSV: a `Completion_Code` event written right after the final `EXP_Ended`, with the code in `Alert_Text`. Like all CSV events it is mirrored to the LSL marker stream.
 
 Exited, closed or disconnected runs never get a code. No CSV columns were added; the header is unchanged. In Local WebGL Test the code is shown and written to the browser console but, like all local-test results, is not stored.
+
+### External-study completion code (FIXED43)
+
+For runs launched from a Web External Study, the experiment's `ShowCompletionCode` is ignored. If the External Study's Completion Code setting is Random or Fixed, the **server** issues the code when the final experiment in the participant's sequence completes. It writes the code only to that final run:
+
+- `.meta.json` `CompletionCode`.
+- A `Completion_Code` CSV row appended after `EXP_Ended`, with the code in `Alert_Text`. `TimeUtc` is the server time when the code was issued. `TotalElapsedTimeSec`, `ExpElapsedTimeSec`, `Phase` and `PhaseElapsedTimeSec` are copied from the preceding row.
+
+Random codes use the `XXXXX-XXXXX` format above. Fixed codes are the operator's letters and digits, with case kept. Earlier runs in the sequence have an empty `CompletionCode` and no `Completion_Code` row.
 
 ## LSL events and metadata (FIXED37)
 

@@ -33,6 +33,10 @@ public static class AppState {
     public static bool ExternalAutoStart { get; set; } = true;
     public static bool ExternalShowInstructions { get; set; } = true;
     public static bool ExternalTestMode { get; set; }
+    public static bool ExternalConsentRequired { get; set; }
+    public static string ExternalConsentFileName { get; set; } = "";
+    public static string ExternalConsentedUtc { get; set; } = "";
+    public static string ExternalDebriefingMarkdown { get; set; } = "";
 
     // Local WebGL development mode exists only for Unity Build-and-Run on a loopback host.
     // Production builds reached through a normal hostname/IP always use the real server API.
@@ -74,6 +78,10 @@ public static class AppState {
         ExternalAutoStart = true;
         ExternalShowInstructions = true;
         ExternalTestMode = false;
+        ExternalConsentRequired = false;
+        ExternalConsentFileName = "";
+        ExternalConsentedUtc = "";
+        ExternalDebriefingMarkdown = "";
         ClearLoadedExperiment();
     }
 }

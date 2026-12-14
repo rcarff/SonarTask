@@ -45,6 +45,127 @@ mergeInto(LibraryManager.library, {
     var a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([data],{type:mime})); a.download=name; a.click(); setTimeout(function(){URL.revokeObjectURL(a.href);},1000);
   },
   SonarOpenUrl: function(urlPtr) { window.open(UTF8ToString(urlPtr),'_blank'); },
+  // Markdown links: Unity sees the click a frame after the browser does, which some popup blockers reject.
+  // Arm the URL on Unity pointer-down; the next DOM pointerup/click (a real user gesture) opens it.
+  // SonarFireArmedUrl covers a click whose DOM events were already delivered before Unity armed it.
+  SonarArmOpenUrl: function(urlPtr) {
+    var url = UTF8ToString(urlPtr);
+    var st = window.__sonarArmedLink || (window.__sonarArmedLink = {});
+    var clear = function() {
+      if (st.handler) { document.removeEventListener('pointerup', st.handler, true); document.removeEventListener('click', st.handler, true); }
+      if (st.timer) clearTimeout(st.timer);
+      st.handler = null; st.timer = null; st.url = null;
+    };
+    clear();
+    st.url = url;
+    st.clear = clear;
+    st.handler = function() { var u = st.url; clear(); if (u) window.open(u, '_blank', 'noopener'); };
+    document.addEventListener('pointerup', st.handler, true);
+    document.addEventListener('click', st.handler, true);
+    st.timer = setTimeout(clear, 1500);
+  },
+  SonarFireArmedUrl: function(urlPtr) {
+    var url = UTF8ToString(urlPtr), st = window.__sonarArmedLink;
+    if (!st || st.url !== url) return;
+    st.clear();
+    window.open(url, '_blank', 'noopener');
+  },
+  // Reads a small text file chosen by the user and returns it: "OK|fileName|text" or "ERR|message".
+  SonarPickTextFile: function(goPtr, methodPtr, acceptPtr, maxBytes) {
+    var go = UTF8ToString(goPtr), method = UTF8ToString(methodPtr);
+    var send = function(m) { try { SendMessage(go, method, m); } catch (e) {} };
+    var i = document.createElement('input');
+    i.type = 'file'; i.accept = UTF8ToString(acceptPtr); i.style.display = 'none';
+    document.body.appendChild(i);
+    i.onchange = function() {
+      var f = i.files && i.files[0];
+      try { i.remove(); } catch (e) {}
+      if (!f) return;
+      if (f.size > maxBytes) { send('ERR|The file is larger than ' + Math.round(maxBytes / 1024) + ' KB.'); return; }
+      var r = new FileReader();
+      r.onload = function() { send('OK|' + f.name.replace(/\|/g, '_') + '|' + (r.result || '')); };
+      r.onerror = function() { send('ERR|The browser could not read the file.'); };
+      r.readAsText(f);
+    };
+    i.click();
+  },
+  // Local web development only: stores a chosen file as a data URL in browser localStorage under key.
+  // Replies "OK|fileName|size" or "ERR|message".
+  SonarPickFileToLocal: function(goPtr, methodPtr, keyPtr, acceptPtr, maxBytes) {
+    var go = UTF8ToString(goPtr), method = UTF8ToString(methodPtr), key = UTF8ToString(keyPtr);
+    var send = function(m) { try { SendMessage(go, method, m); } catch (e) {} };
+    var i = document.createElement('input');
+    i.type = 'file'; i.accept = UTF8ToString(acceptPtr); i.style.display = 'none';
+    document.body.appendChild(i);
+    i.onchange = function() {
+      var f = i.files && i.files[0];
+      try { i.remove(); } catch (e) {}
+      if (!f) return;
+      if (f.size > maxBytes) { send('ERR|Local web test storage is limited to ' + Math.round(maxBytes / (1024 * 1024)) + ' MB.'); return; }
+      var r = new FileReader();
+      r.onload = function() {
+        try { localStorage.setItem(key, r.result); send('OK|' + f.name.replace(/\|/g, '_') + '|' + f.size); }
+        catch (e) { send('ERR|The browser refused to store the file locally (storage quota).'); }
+      };
+      r.onerror = function() { send('ERR|The browser could not read the file.'); };
+      r.readAsDataURL(f);
+    };
+    i.click();
+  },
+  SonarLocalFileRemove: function(keyPtr) { try { localStorage.removeItem(UTF8ToString(keyPtr)); } catch (e) {} },
+  SonarLocalFileDownload: function(keyPtr, namePtr) {
+    var data = null; try { data = localStorage.getItem(UTF8ToString(keyPtr)); } catch (e) {}
+    if (!data) return;
+    var a = document.createElement('a'); a.href = data; a.download = UTF8ToString(namePtr) || 'file'; a.style.display = 'none';
+    document.body.appendChild(a); a.click(); a.remove();
+  },
+  // Full-window HTML consent overlay over the Unity canvas. The PDF is shown by the browser's own viewer.
+  // src is a same-origin URL, or empty with localKey naming a localStorage data URL (local web development).
+  // "I Consent" replies "CONSENT"; the click is a real user gesture, which also unlocks media autoplay.
+  SonarShowConsent: function(goPtr, methodPtr, titlePtr, srcPtr, downloadPtr, namePtr, localKeyPtr) {
+    var go = UTF8ToString(goPtr), method = UTF8ToString(methodPtr), title = UTF8ToString(titlePtr);
+    var src = UTF8ToString(srcPtr), download = UTF8ToString(downloadPtr), name = UTF8ToString(namePtr) || 'ConsentForm.pdf', localKey = UTF8ToString(localKeyPtr);
+    var blobUrl = null;
+    if (localKey) {
+      try {
+        var data = localStorage.getItem(localKey) || '';
+        var comma = data.indexOf(','), bin = atob(data.substring(comma + 1)), bytes = new Uint8Array(bin.length);
+        for (var k = 0; k < bin.length; k++) bytes[k] = bin.charCodeAt(k);
+        blobUrl = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+        src = blobUrl; download = blobUrl;
+      } catch (e) { console.error('SONAR consent form could not be loaded from local storage:', e); }
+    }
+    var old = document.getElementById('sonar-consent'); if (old) old.remove();
+    var o = document.createElement('div');
+    o.id = 'sonar-consent';
+    o.style.cssText = 'position:fixed;inset:0;z-index:2147483000;background:#0b0e12;color:#e8ecf0;display:flex;flex-direction:column;font-family:Segoe UI,Arial,sans-serif;';
+    var h = document.createElement('div');
+    h.style.cssText = 'padding:14px 20px;font-size:22px;font-weight:600;border-bottom:1px solid #2a3038;';
+    h.textContent = title || 'Consent Form';
+    var p = document.createElement('div');
+    p.style.cssText = 'padding:8px 20px;font-size:15px;color:#c3cad2;';
+    p.textContent = 'Please read the consent form below. You can download a copy for your records. Select "I Consent" to continue to the study.';
+    var f = document.createElement('iframe');
+    f.src = src; f.title = 'Consent form';
+    f.style.cssText = 'flex:1;border:0;margin:0 20px;background:#fff;border-radius:4px;';
+    var bar = document.createElement('div');
+    bar.style.cssText = 'display:flex;gap:16px;justify-content:center;padding:14px;border-top:1px solid #2a3038;';
+    var btn = 'font-size:17px;padding:10px 26px;border-radius:6px;cursor:pointer;border:2px solid #8fd0ff;text-decoration:none;font-family:inherit;';
+    var dl = document.createElement('a');
+    dl.href = download; dl.download = name; dl.textContent = 'Download Consent Form';
+    dl.style.cssText = btn + 'background:#151b22;color:#e8ecf0;';
+    var ok = document.createElement('button');
+    ok.type = 'button'; ok.textContent = 'I Consent';
+    ok.style.cssText = btn + 'background:#2f7d4f;border-color:#6fd39a;color:#fff;font-weight:600;';
+    ok.onclick = function() {
+      o.remove();
+      if (blobUrl) setTimeout(function() { URL.revokeObjectURL(blobUrl); }, 1000);
+      try { SendMessage(go, method, 'CONSENT'); } catch (e) {}
+    };
+    bar.appendChild(dl); bar.appendChild(ok);
+    o.appendChild(h); o.appendChild(p); o.appendChild(f); o.appendChild(bar);
+    document.body.appendChild(o);
+  },
   // Same-origin download through an <a download> link: the session cookie is sent and no blank tab is left open.
   SonarDownloadUrl: function(urlPtr, namePtr) {
     var a = document.createElement('a');

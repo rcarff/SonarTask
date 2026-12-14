@@ -1,4 +1,7 @@
+using System;
 using System.Collections;
+using System.Collections.Generic;
+using System.Text;
 using System.Text.RegularExpressions;
 using UnityEngine;
 using UnityEngine.Networking;
@@ -9,9 +12,12 @@ namespace SonarTask.UI
 {
     /// <summary>
     /// Small Markdown renderer used by experiment instructions.
-    /// Supports headings, paragraphs, emphasis, lists, rules, quotes, local images and videos.
+    /// Supports headings, paragraphs, emphasis, links, lists, rules, quotes, local images and videos.
     /// Media lines use <c>![alt](path){width=50% height=360 align=center autoplay loop muted nocontrols}</c>;
-    /// the attribute block is optional and the file extension selects image vs video.
+    /// the attribute block is optional and the file extension selects image vs video. Media resolve from the
+    /// package first and then from the shared Common Resources library (<c>Resources/name.png</c>); with a
+    /// null package (e.g. an external-study debriefing) only Common Resources are used.
+    /// Inline <c>[text](https://...)</c> links (http, https, mailto) open in a new browser tab.
     /// Media participate in the normal VerticalLayoutGroup so they cannot overlap
     /// following content and the ScrollRect content height always includes them.
     /// Consecutive list items are grouped with compact spacing so Markdown lists read
@@ -33,7 +39,15 @@ namespace SonarTask.UI
         static readonly Color QuoteTextColor = new Color(.82f, .84f, .86f);
 
         /// <summary>Instruction video playback events: (eventType, packageRelativePath, positionSec).</summary>
-        public event System.Action<string, string, double> VideoEvent;
+        public event Action<string, string, double> VideoEvent;
+
+        /// <summary>Raised with the URL when the participant opens an inline link.</summary>
+        public event Action<string> LinkOpened;
+
+        const char LinkOpen = '\uE000', LinkClose = '\uE001';
+        static readonly Regex LinkPattern = new Regex(@"(?<!!)\[([^\]]+)\]\(\s*([^)\s]+)\s*\)");
+        static readonly Regex TagPattern = new Regex(@"\G</?(?:b|i|color(?:=[^>]*)?|size(?:=[^>]*)?)>");
+        const string LinkStartTags = "<b><color=#8fd0ff>", LinkEndTags = "</color></b>";
 
         public void Render(string packageName, string markdown)
         {
@@ -189,7 +203,7 @@ namespace SonarTask.UI
                 dr.anchoredPosition = new Vector2(0f, -8f);
             }
 
-            var t = UIFactory.Text(Inline(value), row.transform, 17, TextAnchor.UpperLeft);
+            var t = InlineText(value, row.transform, 17);
             t.supportRichText = true;
             t.horizontalOverflow = HorizontalWrapMode.Wrap;
             t.verticalOverflow = VerticalWrapMode.Overflow;
@@ -244,7 +258,7 @@ namespace SonarTask.UI
 
         void AddQuoteText(string value)
         {
-            var t = UIFactory.Text(Inline(value), quoteContainer, 17, TextAnchor.UpperLeft);
+            var t = InlineText(value, quoteContainer, 17);
             t.supportRichText = true;
             t.horizontalOverflow = HorizontalWrapMode.Wrap;
             t.verticalOverflow = VerticalWrapMode.Overflow;
@@ -274,7 +288,7 @@ namespace SonarTask.UI
 
         void AddText(string value, int size, Color? color = null)
         {
-            var t = UIFactory.Text(Inline(value), transform, size, TextAnchor.UpperLeft);
+            var t = InlineText(value, transform, size);
             t.supportRichText = true;
             t.horizontalOverflow = HorizontalWrapMode.Wrap;
             t.verticalOverflow = VerticalWrapMode.Overflow;
@@ -289,12 +303,75 @@ namespace SonarTask.UI
             le.flexibleHeight = 0f;
         }
 
-        static string Inline(string value)
+        /// <summary>Creates a rich-text Text for one inline run; adds a <see cref="MarkdownLinks"/> when it has links.</summary>
+        Text InlineText(string value, Transform parent, int size)
         {
+            var rich = Inline(value, out var links, out int visibleLength);
+            var t = UIFactory.Text(rich, parent, size, TextAnchor.UpperLeft);
+            if (links.Count > 0)
+            {
+                var l = t.gameObject.AddComponent<MarkdownLinks>();
+                l.Links.AddRange(links);
+                l.VisibleLength = visibleLength;
+                l.LinkOpened += url => LinkOpened?.Invoke(url);
+            }
+            return t;
+        }
+
+        static bool SafeLinkUrl(string url) =>
+            Uri.TryCreate(url, UriKind.Absolute, out var u) &&
+            (u.Scheme == Uri.UriSchemeHttp || u.Scheme == Uri.UriSchemeHttps || u.Scheme == Uri.UriSchemeMailto);
+
+        /// <summary>
+        /// Converts inline Markdown to uGUI rich text. Links become bold, colored runs (bold so they never
+        /// rely on color alone) and their character ranges are reported in raw and tag-stripped coordinates.
+        /// Links with other schemes (javascript:, file:, relative paths) are rendered as plain text.
+        /// </summary>
+        static string Inline(string value, out List<MarkdownLinks.Link> links, out int visibleLength)
+        {
+            var urls = new List<string>();
+            value = LinkPattern.Replace(value ?? "", m =>
+            {
+                var url = m.Groups[2].Value;
+                if (!SafeLinkUrl(url)) return m.Groups[1].Value;
+                urls.Add(url);
+                return LinkOpen + m.Groups[1].Value + LinkClose;
+            });
             value = Regex.Replace(value, @"\*\*(.+?)\*\*", "<b>$1</b>");
             value = Regex.Replace(value, @"(?<!\*)\*(.+?)\*(?!\*)", "<i>$1</i>");
             value = Regex.Replace(value, @"`(.+?)`", "<color=#dddddd>$1</color>");
-            return value;
+
+            links = new List<MarkdownLinks.Link>();
+            var sb = new StringBuilder(value.Length + urls.Count * 32);
+            int visible = 0, linkIndex = 0;
+            var current = new MarkdownLinks.Link();
+            for (int i = 0; i < value.Length; i++)
+            {
+                char c = value[i];
+                if (c == LinkOpen)
+                {
+                    sb.Append(LinkStartTags);
+                    current = new MarkdownLinks.Link { RawStart = sb.Length, VisibleStart = visible, Url = linkIndex < urls.Count ? urls[linkIndex] : "" };
+                    linkIndex++;
+                    continue;
+                }
+                if (c == LinkClose)
+                {
+                    current.RawEnd = sb.Length; current.VisibleEnd = visible;
+                    if (!string.IsNullOrEmpty(current.Url)) links.Add(current);
+                    sb.Append(LinkEndTags);
+                    continue;
+                }
+                if (c == '<')
+                {
+                    var tag = TagPattern.Match(value, i);
+                    if (tag.Success) { sb.Append(tag.Value); i += tag.Length - 1; continue; }
+                }
+                sb.Append(c);
+                visible++;
+            }
+            visibleLength = visible;
+            return sb.ToString();
         }
 
         void AddSpacerIfNeeded(float height)
@@ -366,12 +443,48 @@ namespace SonarTask.UI
             StartCoroutine(LoadImage(relativePath, altText, box, fit, raw, aspect));
         }
 
+        /// <summary>
+        /// Resolves a media reference: the package's own file first, then the Common Resources library.
+        /// Web: the server's asset route already falls back to Common Resources, so the package URL is used.
+        /// Desktop: the package file is checked on disk. Local web dev: a HEAD request checks the package copy.
+        /// </summary>
+        IEnumerator ResolveMediaUrl(string relativePath, Action<string> done)
+        {
+            var repo = RepositoryFactory.Experiments;
+            string packageUrl = null, commonUrl = null;
+            if (!string.IsNullOrEmpty(package))
+            {
+                try { packageUrl = repo.AssetUrl(package, relativePath); }
+                catch (Exception e) { Debug.LogWarning($"Instruction media '{relativePath}': {e.Message}"); }
+            }
+            var common = CommonResources.TryNormalize(relativePath);
+            if (common != null && (CommonResources.IsImage(common) || CommonResources.IsVideo(common)))
+            {
+                try { commonUrl = repo.CommonResourceUrl(common); }
+                catch (Exception e) { Debug.LogWarning($"Instruction media '{relativePath}': {e.Message}"); }
+            }
+
+            if (packageUrl == null || commonUrl == null) { done(packageUrl ?? commonUrl); yield break; }
+
+            if (AppState.IsLocalWebDevelopment)
+            {
+                using var head = UnityWebRequest.Head(packageUrl);
+                yield return head.SendWebRequest();
+                done(head.responseCode == 404 ? commonUrl : packageUrl);
+            }
+            else if (AppState.IsWeb)
+                done(packageUrl);
+            else
+                done(Uri.TryCreate(packageUrl, UriKind.Absolute, out var uri) && uri.IsFile && !System.IO.File.Exists(uri.LocalPath) ? commonUrl : packageUrl);
+        }
+
         IEnumerator LoadImage(string relativePath, string altText, RectTransform box,
             MediaFit fit, RawImage raw, AspectRatioFitter aspectFitter)
         {
             string url = null;
-            try { url = RepositoryFactory.Experiments.AssetUrl(package, relativePath); }
-            catch (System.Exception e) { Debug.LogWarning($"Instruction image '{relativePath}': {e.Message}"); }
+            yield return ResolveMediaUrl(relativePath, u => url = u);
+            if (!box)
+                yield break;
 
             if (url == null)
             {
@@ -414,15 +527,20 @@ namespace SonarTask.UI
         {
             float extra = attrs.Controls ? InstructionVideo.ControlBarHeight : 0f;
             var box = MediaRow("Video:" + altText, attrs, extra, out var fit);
+            StartCoroutine(LoadVideo(relativePath, altText, attrs, box, fit));
+        }
 
+        IEnumerator LoadVideo(string relativePath, string altText, MediaAttrs attrs, RectTransform box, MediaFit fit)
+        {
             string url = null;
-            try { url = RepositoryFactory.Experiments.AssetUrl(package, relativePath); }
-            catch (System.Exception e) { Debug.LogWarning($"Instruction video '{relativePath}': {e.Message}"); }
+            yield return ResolveMediaUrl(relativePath, u => url = u);
+            if (!box)
+                yield break;
 
             if (url == null)
             {
                 ShowMediaFailure("[Video unavailable: " + altText + "]", box, fit, null);
-                return;
+                yield break;
             }
 
             var video = box.gameObject.AddComponent<InstructionVideo>();

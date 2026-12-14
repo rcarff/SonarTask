@@ -15,6 +15,7 @@ The recruitment site identifies the participant and provider study/project in th
 5. Set **Provider Study / Project ID** to the exact Prolific `STUDY_ID` for the study. Do not use the human-readable Prolific study title.
 6. Choose the desired assignment mode and configure its group(s)/sequence(s).
 7. Paste the Prolific completion URL into **Completion URL** if automatic return is desired.
+   If participants should also see a code to enter manually, set **Completion Code** to **Fixed completion code** and type Prolific's completion code (see [Completion code](#completion-code)).
 8. Enable the mapping and save it.
 9. In Prolific, launch SONAR at `https://YOUR-SONAR-HOST/?provider=prolific` and configure Prolific to append/pass `PROLIFIC_PID`, `STUDY_ID`, and `SESSION_ID`.
 
@@ -70,9 +71,83 @@ For three-condition designs, enter the sequences required by the protocol, for e
 
 Assignments are stored in `Deploy/Config/sonar.db` using provider study + participant ID. Assignment creation uses a serialized SQLite transaction so concurrent arrivals cannot make balancing decisions against the same stale counts. Reloading the browser or returning through the provider gives the participant the same group and current sequence position.
 
-Once a study has participant assignments, its provider/study ID, assignment mode, and groups/sequences are locked to protect the design. You can still enable/disable the mapping and change Auto Start, Show Instructions, or Completion URL. A study with assignments cannot be deleted; disable it instead. An experiment package referenced by any External Study mapping is also protected from deletion until the referencing mapping is changed or removed.
+Once a study has participant assignments, its provider/study ID, assignment mode, and groups/sequences are locked to protect the design. You can still enable/disable the mapping and change Auto Start, Show Instructions, Completion URL, Completion Code, Consent Form, or Debriefing Message. A study with assignments cannot be deleted; disable it instead. An experiment package referenced by any External Study mapping is also protected from deletion until the referencing mapping is changed or removed.
 
 The External Studies list shows total Assigned/Completed counts and group-level counts. `Assigned` includes participants who later abandon the study; balancing is based on assignments, not completions.
+
+## Completion code
+
+Each External Study has a **Completion Code** setting:
+
+- **No completion code** (default): no code is shown.
+- **Random completion code per participant**: each participant gets a new code such as `K7QMX-3PRDA` (10 characters without look-alike letters or digits, from a cryptographic random generator).
+- **Fixed completion code**: every participant sees the code typed in the field next to the setting, for example the provider's study completion code. Use 1–32 letters and numbers only. Case is kept exactly as typed.
+
+The code is shown in the **Study Complete** popup, with a **Copy Code** button, when the **whole sequence** finishes. Nothing is shown between experiments. The experiments' own `ShowCompletionCode` setting is ignored for external-study launches. It still applies when an operator runs an experiment normally.
+
+The server issues the code when the final experiment's run has been saved as completed, and stores it on the participant's assignment. It is sent to the browser only after that point, so it cannot be read from network traffic earlier. A participant who reloads the page or opens the launch link again afterwards is shown the same code. Changing a Fixed code later does not change codes already issued. The code can be changed after participants have been assigned.
+
+The code is saved with the final experiment's run: `CompletionCode` in its `.meta.json`, and a `Completion_Code` CSV row after `EXP_Ended` (code in `Alert_Text`). Match a submitted code to a participant using `ProviderParticipantId` in the same `.meta.json`. Test-mode launches show and save a real code in the test assignment, separate from production.
+
+On Prolific, the completion URL already includes the study's completion code (`?cc=...`), so a Fixed code is mainly a fallback for participants who do not return through the URL. Use Random codes when you need to verify each submission individually.
+
+## Participant start: Begin prompt and instructions
+
+Before the first experiment, an external participant must click once. That is either **I Consent** on the consent form, or **Begin** on a short **Ready to Begin** prompt. Browsers block media with sound until the page has had a click, so this click lets instruction videos with `autoplay` and experiment audio play normally. The prompt also appears when a participant reloads the page mid-study.
+
+When **Show Instructions** is on and the first phase of the assigned experiment also has `AutoShowInstructions`, the instructions are shown once, in the task screen. That overlay records `Instructions_Opened`/`Instructions_Closed`, starts the phase on close when `AutoStart` is set, and records video events. The separate pre-task Instructions page is skipped in that case.
+
+## Consent form
+
+The **Consent Form** row sits under the Auto Start / Show Instructions / Enabled flags.
+
+**Operator setup**
+
+1. Save the study first. Uploading needs a saved study.
+2. Select **Upload PDF** and choose the consent document. It must be a real PDF, up to 64 MiB. It is stored on the server as `Deploy/Config/consent/<study id>.pdf`, and its original file name is kept for downloads.
+3. Check **Consent Form** and select **Save**. Uploading checks the box for you, but the setting takes effect only when you save.
+
+**Download** returns the uploaded file. **Remove** deletes it and turns the requirement off.
+
+**What the participant sees**
+
+The form appears full-window, before the Begin prompt and before any experiment loads. It is shown in the browser's own PDF viewer, with:
+
+- a **Download Consent Form** button, so participants can keep a copy
+- an **I Consent** button, which is the only way to continue. Participants who do not consent simply close the tab. No run is started and no result file is written.
+
+**What is recorded**
+
+- The first consent time is stored on the participant's assignment.
+- It is written as `ConsentedUtc` into every result `.meta.json` of that participant.
+- Consent is asked once per participant. Reloading or returning later does not ask again.
+- The server refuses to start a run for a participant who must consent and has not.
+- Test-mode launches record consent in the separate test assignments. **Clear Test Data** clears them.
+
+Consent Form can be changed after participants are assigned. Participants who already consented are not asked again.
+
+## Debriefing message
+
+**Debriefing Message** is the row after Consent Form. It holds optional Markdown, written in the same subset as instructions: headings, lists, emphasis, `[links](https://...)`, and images/videos from Common Resources such as `![Diagram](Resources/debrief.png)`.
+
+**Editing**
+
+- **Edit** opens a full-screen text editor with **Preview**, which shows the participant's view.
+- **Upload .md** loads a Markdown file into the message, replacing the current text.
+- **Download .md** saves the current text as `Debriefing.md`.
+- Changes apply when you **Save** the study. The limit is 64 KB.
+
+**What the participant sees**
+
+When the whole sequence finishes, the participant sees, in a scrolling panel instead of the standard "The assigned study sequence is complete." message:
+
+1. the debriefing
+2. the results, when the final experiment has `ShowResultsAtEnd`
+3. the completion code, with **Copy Code**
+
+**Complete Study** then returns the participant to the provider when a Completion URL is set. A participant who reopens the launch link after finishing sees the debriefing and code again. Results are not shown again then.
+
+Without a Debriefing Message the existing Study Complete popup is unchanged.
 
 ## CloudResearch Connect
 
@@ -97,6 +172,8 @@ This is useful for other recruitment systems that can pass URL query parameters.
 ## Local WebGL testing
 
 **SONAR -> Build -> Web Local Test (Build and Run)** supports the same Settings views without Docker. Re-authenticate with `SonarDev123!`, create mappings under **External Studies**, and use the generated localhost URL. Local mappings/assignments are browser-only and never modify the production database.
+
+In local development the consent PDF is stored in that browser's local storage, up to about 3 MB. Test URLs must be opened in the same browser profile to show the form; a private window has its own storage and shows an empty viewer. The Debriefing Message travels inside the local test URL.
 
 Local development additionally accepts `experiment=PACKAGE_NAME` as a direct fallback and `autostart=0|1` / `instructions=0|1` as test overrides. Production deployments deliberately ignore `experiment=` as participant authority.
 
